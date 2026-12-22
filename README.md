@@ -11,7 +11,7 @@ A [Tavo](https://docs.tavoai.dev/en/) plugin that gives long roleplays long-term
 
 ## Install
 
-1. Download `rolling-memory.tpg` from the [latest release](https://github.com/Aegis-plus/tavo-rolling-memory/releases/latest).
+1. Download the `.tpg` file from the [latest release](https://github.com/Aegis-plus/tavo-rolling-memory/releases/latest).
 2. In Tavo: **More → Plugins → Install** (top right) → **Import plugin from file** → choose the file → confirm → enable it.
 3. Turn on **Advanced Rendering** in the chat you want to use it in. Plugins only run there.
 4. Open the plugin's settings and fill in **Embedding API URL**, **API key** and **Embedding model**.
@@ -65,6 +65,7 @@ After changing the embedding model, use **Memories → Tools → Re-embed all** 
 
 - Source is in `src/`. Run `node build.js` to build `dist/rolling-memory.tpg`. The build also checks text limits and locale keys.
 - Artwork sources are the SVG files in `assets/`. The plugin uses the PNG versions in `src/cover.png` and `src/icons/`.
+- To release, raise `version` in `src/manifest.json`, put its notes first in `plugin.releaseNotes` in `src/locales/en.json`, and push to `main`. GitHub Actions tests, builds and publishes it.
 - `dist/` is not in the repository; the built file is attached to each release.
 - Run `node test/simulate.js` to test summarizing, hiding, recall and memory management against a simulated Tavo.
 - Run `node test/panel-preview.js <folder>` to test the Memories page in Chromium and save screenshots there (needs Playwright and a build first).

@@ -1,0 +1,47 @@
+# Publishes a release whenever main contains a version that has no release yet.
+# To release: raise "version" in src/manifest.json, put its notes first in
+# "plugin.releaseNotes" in src/locales/en.json, and push to main.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test
+        run: |
+          node build.js
+          node test/simulate.js
+
+      - name: Publish if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version src/manifest.json)
+          tag="v$version"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            echo "$tag is already released. Nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Only this version's notes: the first paragraph, without the "1.2.3: " prefix.
+          jq -r '."plugin.releaseNotes" | split("\n\n")[0] | sub("^[0-9][^ ]*: "; "")' src/locales/en.json > notes.md
+          printf '\n**Install or update:** download the `.tpg` file below, then in Tavo open **More → Plugins → Install → Import plugin from file**.\n' >> notes.md
+
+          file="rolling-memory-$tag.tpg"
+          cp dist/rolling-memory.tpg "$file"
+          gh release create "$tag" "$file" --target "$GITHUB_SHA" --title "Rolling Memory $version" --notes-file notes.md
+          echo "Published $tag." >> "$GITHUB_STEP_SUMMARY"
