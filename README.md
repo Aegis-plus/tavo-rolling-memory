@@ -1,1 +1,62 @@
-# tavo-rolling-memory
+# Rolling Memory: a Tavo plugin
+
+Long-term memory for long roleplays. It automatically summarizes older messages, hides them to save context, stores the summaries in vector storage, and recalls the most relevant ones before each AI reply.
+
+## Install
+
+1. Download `rolling-memory.tpg` from the latest release on this repository's **Releases** page.
+2. In Tavo: **More → Plugins → Install** (top right) → **Import plugin from file** → choose the file → confirm → enable it.
+3. Turn on **Advanced Rendering** in the chat you want to use it in. Plugins only run there.
+4. Open the plugin's settings and fill in **Embedding API URL**, **API key** and **Embedding model**.
+5. In a chat, open **+ → Memories → Tools → Test embedding** to check that the API works.
+
+## How it works (defaults)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Messages per summary (X) | 20 | Messages in each summary |
+| Recent messages to leave alone (Y) | 10 | Newest messages are never summarized or hidden |
+| Summarized messages to keep visible (Z) | 4 | Last messages of the newest summary stay visible until the next summary |
+| Memories to recall | 3 | Most related memories added before each reply |
+
+Example: at message 30, messages 1–20 are summarized and 1–16 are hidden. At message 50, messages 21–40 are summarized and 17–36 are hidden. This keeps going for the whole chat.
+
+## Where to find things
+
+- **+ menu in the chat input:** *Summarize now* and *Memories*
+- **Right sidebar:** *Memories*
+- **Memories page** (opens over the chat; the arrow at the top left goes back):
+  - *Memories* tab: browse, edit, add, delete, and show hidden messages again
+  - *Tools* tab: status, summary preset, test embedding, test summary model, re-embed all, export, clear all, and *Test recall* (folded at the bottom) to check which memories match a message
+
+## Summary model
+
+In the settings, **Summary model** can be:
+- **Chat model** (default): uses the model the chat is connected to. You can pick a different *preset* for summaries in **Memories → Tools → Summary preset**.
+- **Plugin API**: uses its own model through any OpenAI-compatible API. Set **Summary API URL**, **Summary API key** (leave empty to reuse the embedding key) and **Summary model name**. Use **Memories → Tools → Test summary model** to check it.
+
+| Provider | Summary API URL | Example model |
+|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `google/gemini-2.0-flash-001` |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| Ollama (local) | `http://<your-pc-ip>:11434/v1` | `llama3.1` |
+
+## Embedding API examples (OpenAI-compatible)
+
+| Provider | API URL | Model |
+|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | `text-embedding-3-small` |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `text-embedding-004` |
+| Ollama (local) | `http://<your-pc-ip>:11434/v1` | `nomic-embed-text` |
+
+If calling an outside API doesn't work in your Tavo version, set **Embedding source** to **Tavo embedding connection** and add an embedding API in Tavo under *Model providers → Advanced services*.
+
+After changing the embedding model, use **Memories → Tools → Re-embed all** in each chat that has memories.
+
+## Development
+
+- Source is in `src/`. Run `node build.js` to build `dist/rolling-memory.tpg`. The build also checks text limits and locale keys.
+- `dist/` is not in the repository; the built file is attached to each release.
+- Run `node test/simulate.js` to test summarizing, hiding, recall and memory management against a simulated Tavo.
+- Run `node test/panel-preview.js <folder>` to test the Memories page in Chromium and save screenshots there (needs Playwright and a build first).

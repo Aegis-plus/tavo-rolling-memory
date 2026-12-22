@@ -1,0 +1,71 @@
+<div id="rm-root" class="rm-root" role="dialog" hidden>
+  <style>
+    /* A full page inside the chat screen: it starts under Tavo's top bar and runs edge to edge. */
+    .rm-root { --rm-bg: #ffffff; --rm-fg: #1b1b1f; --rm-muted: #66666f; --rm-line: #e3e3e8; --rm-soft: #f1f1f4; --rm-danger: #c62f2f;
+      position: fixed; z-index: 9999; inset: 0; box-sizing: border-box; padding-top: var(--rm-top, 0px);
+      display: flex; flex-direction: column; background: var(--rm-bg); color: var(--rm-fg); color-scheme: light;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; text-align: left; }
+    .rm-root.rm-dark { --rm-bg: #141416; --rm-fg: #ececef; --rm-muted: #9d9da6; --rm-line: #2b2b30; --rm-soft: #232327; --rm-danger: #ff8a8a; color-scheme: dark; }
+    .rm-root[hidden] { display: none; }
+    .rm-root.rm-enter { animation: rm-enter .2s ease-out; }
+    @keyframes rm-enter { from { transform: translateX(32px); opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .rm-root.rm-enter { animation: none; } }
+    .rm-root button, .rm-root input, .rm-root select, .rm-root textarea { font-family: inherit; }
+    .rm-root :focus-visible { outline: 2px solid var(--rm-fg); outline-offset: 2px; }
+    .rm-head, .rm-tabs, .rm-status, .rm-inner { width: 100%; max-width: 720px; margin: 0 auto; box-sizing: border-box; }
+    .rm-head { display: flex; align-items: center; padding: 4px 16px 0 4px; flex: none; }
+    .rm-back { background: none; border: 0; color: inherit; width: 44px; height: 44px; padding: 10px; cursor: pointer; flex: none; }
+    .rm-back svg { display: block; width: 24px; height: 24px; }
+    .rm-title { flex: 1; font-weight: 600; font-size: 18px; }
+    .rm-count { color: var(--rm-muted); font-weight: 400; font-size: 15px; margin-left: 6px; }
+    .rm-tabs { display: flex; flex: none; border-bottom: 1px solid var(--rm-line); }
+    .rm-tab { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--rm-muted);
+      min-height: 44px; padding: 0 4px; font-size: 14px; cursor: pointer; }
+    .rm-tab[aria-selected="true"] { color: var(--rm-fg); border-bottom-color: var(--rm-fg); font-weight: 600; }
+    .rm-status { flex: none; padding: 8px 16px; font-size: 13px; color: var(--rm-muted); border-bottom: 1px solid var(--rm-line); overflow-wrap: anywhere; }
+    .rm-status:empty { display: none; }
+    .rm-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+    .rm-inner { padding: 16px 16px calc(var(--rm-bottom, 0px) + 24px); }
+    .rm-item { padding: 14px 0; border-bottom: 1px solid var(--rm-line); }
+    .rm-item:last-child { border-bottom: 0; }
+    .rm-meta { color: var(--rm-muted); font-size: 13px; margin-bottom: 4px; display: flex; gap: 2px 10px; flex-wrap: wrap; }
+    .rm-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .rm-text.rm-clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+    .rm-text.rm-tap { cursor: pointer; }
+    .rm-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .rm-bar { margin: 0 0 6px; }
+    .rm-btn { background: var(--rm-soft); color: var(--rm-fg); border: 0; border-radius: 8px; min-height: 40px; padding: 0 14px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+    .rm-btn.rm-primary { background: var(--rm-fg); color: var(--rm-bg); }
+    .rm-btn.rm-danger { color: var(--rm-danger); }
+    .rm-btn:disabled { opacity: .5; cursor: default; }
+    .rm-area, .rm-input, .rm-select { width: 100%; box-sizing: border-box; background: var(--rm-soft); color: var(--rm-fg);
+      border: 1px solid var(--rm-line); border-radius: 8px; padding: 9px 12px; font-size: 16px; line-height: 1.5; }
+    .rm-input, .rm-select { min-height: 40px; }
+    .rm-area { min-height: 200px; resize: vertical; }
+    .rm-empty { color: var(--rm-muted); padding: 24px 0; }
+    .rm-section { margin-bottom: 28px; }
+    .rm-section h4 { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: inherit; }
+    .rm-note { color: var(--rm-muted); font-size: 13px; margin-top: 8px; }
+    .rm-stats { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; font-size: 14px; }
+    .rm-stats span:nth-child(odd) { color: var(--rm-muted); }
+    .rm-stats span:nth-child(even) { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+    .rm-fold > summary { cursor: pointer; min-height: 44px; line-height: 44px; color: var(--rm-muted); font-size: 14px; }
+    .rm-sim { color: var(--rm-fg); font-weight: 600; }
+  </style>
+
+  <div class="rm-head">
+    <button class="rm-back" id="rm-close" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="rm-title"><span id="rm-title"></span><span class="rm-count" id="rm-count"></span></div>
+  </div>
+  <div class="rm-tabs" role="tablist">
+    <button class="rm-tab" role="tab" data-tab="memories" type="button"></button>
+    <button class="rm-tab" role="tab" data-tab="tools" type="button"></button>
+  </div>
+  <div class="rm-status" id="rm-status" aria-live="polite"></div>
+  <div class="rm-body" id="rm-body"><div class="rm-inner" id="rm-inner"></div></div>
+
+  <script>
+/*__CORE__*/
+/*__PANEL__*/
+  </script>
+</div>

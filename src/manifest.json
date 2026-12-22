@@ -1,0 +1,88 @@
+{
+  "specVersion": 2,
+  "id": "com.rollingmemory.tavo",
+  "name": { "$t": "plugin.name" },
+  "version": "1.2.1",
+  "author": "Rolling Memory",
+  "description": { "$t": "plugin.description" },
+  "releaseNotes": { "$t": "plugin.releaseNotes" },
+  "entry": "entry.js",
+  "localization": {
+    "defaultLocale": "en",
+    "resources": { "en": "locales/en.json" }
+  },
+  "permissions": ["generate", "message", "variable", "file", "network"],
+  "contributes": {
+    "inputActions": [
+      { "id": "summarize-now", "label": { "$t": "actions.summarizeNow" } },
+      { "id": "open-memories", "label": { "$t": "actions.openMemories" } }
+    ],
+    "sidebar": [
+      { "id": "memories", "label": { "$t": "actions.openMemories" } }
+    ],
+    "htmlFragments": [
+      { "id": "memory-panel", "src": "ui/panel.html", "mount": "/chat" }
+    ],
+    "settings": {
+      "schema": [
+        { "type": "header", "label": { "$t": "settings.header.summary" } },
+        { "type": "switch", "key": "autoSummarize", "label": { "$t": "settings.autoSummarize" }, "description": { "$t": "settings.autoSummarize.description" }, "default": true },
+        { "type": "slider", "key": "interval", "label": { "$t": "settings.interval" }, "description": { "$t": "settings.interval.description" }, "min": 2, "max": 100, "step": 1, "default": 20 },
+        { "type": "slider", "key": "keepRecent", "label": { "$t": "settings.keepRecent" }, "description": { "$t": "settings.keepRecent.description" }, "min": 0, "max": 100, "step": 1, "default": 10 },
+        { "type": "switch", "key": "hideSummarized", "label": { "$t": "settings.hideSummarized" }, "description": { "$t": "settings.hideSummarized.description" }, "default": true },
+        { "type": "slider", "key": "keepVisible", "label": { "$t": "settings.keepVisible" }, "description": { "$t": "settings.keepVisible.description" }, "min": 0, "max": 50, "step": 1, "default": 4 },
+        { "type": "slider", "key": "summaryMaxTokens", "label": { "$t": "settings.summaryMaxTokens" }, "description": { "$t": "settings.summaryMaxTokens.description" }, "min": 100, "max": 16000, "step": 100, "default": 600 },
+        { "type": "select", "key": "summarySource", "label": { "$t": "settings.summarySource" }, "description": { "$t": "settings.summarySource.description" }, "default": "chat",
+          "options": [
+            { "value": "chat", "label": { "$t": "settings.summarySource.chat" } },
+            { "value": "api", "label": { "$t": "settings.summarySource.api" } }
+          ] },
+        { "type": "text", "key": "summaryApiUrl", "label": { "$t": "settings.summaryApiUrl" }, "description": { "$t": "settings.summaryApiUrl.description" }, "default": "https://api.openai.com/v1", "placeholder": "https://api.openai.com/v1" },
+        { "type": "text", "key": "summaryApiKey", "label": { "$t": "settings.summaryApiKey" }, "description": { "$t": "settings.summaryApiKey.description" }, "placeholder": "sk-..." },
+        { "type": "text", "key": "summaryModel", "label": { "$t": "settings.summaryModel" }, "description": { "$t": "settings.summaryModel.description" }, "placeholder": "gpt-4o-mini" },
+        { "type": "slider", "key": "summaryTemperature", "label": { "$t": "settings.summaryTemperature" }, "description": { "$t": "settings.summaryTemperature.description" }, "min": 0, "max": 1.5, "step": 0.1, "default": 0.3 },
+        { "type": "textarea", "key": "summaryPrompt", "label": { "$t": "settings.summaryPrompt" }, "description": { "$t": "settings.summaryPrompt.description" }, "minLines": 4, "maxLines": 14, "default": "__DEFAULT_PROMPT__" },
+        { "type": "info", "icon": "info", "text": { "$t": "settings.presetInfo" } },
+
+        { "type": "break" },
+        { "type": "header", "label": { "$t": "settings.header.embedding" } },
+        { "type": "select", "key": "embeddingSource", "label": { "$t": "settings.embeddingSource" }, "description": { "$t": "settings.embeddingSource.description" }, "default": "standalone",
+          "options": [
+            { "value": "standalone", "label": { "$t": "settings.embeddingSource.standalone" } },
+            { "value": "tavo", "label": { "$t": "settings.embeddingSource.tavo" } }
+          ] },
+        { "type": "text", "key": "apiUrl", "label": { "$t": "settings.apiUrl" }, "description": { "$t": "settings.apiUrl.description" }, "default": "https://api.openai.com/v1", "placeholder": "https://api.openai.com/v1" },
+        { "type": "text", "key": "apiKey", "label": { "$t": "settings.apiKey" }, "description": { "$t": "settings.apiKey.description" }, "placeholder": "sk-..." },
+        { "type": "text", "key": "embeddingModel", "label": { "$t": "settings.embeddingModel" }, "description": { "$t": "settings.embeddingModel.description" }, "default": "text-embedding-3-small", "placeholder": "text-embedding-3-small" },
+        { "type": "info", "icon": "warning", "text": { "$t": "settings.modelChangeWarning" } },
+
+        { "type": "break" },
+        { "type": "header", "label": { "$t": "settings.header.recall" } },
+        { "type": "switch", "key": "recallEnabled", "label": { "$t": "settings.recallEnabled" }, "description": { "$t": "settings.recallEnabled.description" }, "default": true },
+        { "type": "slider", "key": "recallCount", "label": { "$t": "settings.recallCount" }, "description": { "$t": "settings.recallCount.description" }, "min": 1, "max": 20, "step": 1, "default": 3 },
+        { "type": "slider", "key": "minSimilarity", "label": { "$t": "settings.minSimilarity" }, "description": { "$t": "settings.minSimilarity.description" }, "min": 0, "max": 95, "step": 5, "default": 0 },
+        { "type": "switch", "key": "includeLatest", "label": { "$t": "settings.includeLatest" }, "description": { "$t": "settings.includeLatest.description" }, "default": true },
+        { "type": "select", "key": "injectPosition", "label": { "$t": "settings.injectPosition" }, "description": { "$t": "settings.injectPosition.description" }, "default": "beforeChatHistory",
+          "options": [
+            { "value": "beforeChatHistory", "label": { "$t": "settings.injectPosition.beforeChatHistory" } },
+            { "value": "afterMainPrompt", "label": { "$t": "settings.injectPosition.afterMainPrompt" } },
+            { "value": "atDepth", "label": { "$t": "settings.injectPosition.atDepth" } },
+            { "value": "afterChatHistory", "label": { "$t": "settings.injectPosition.afterChatHistory" } }
+          ] },
+        { "type": "slider", "key": "injectDepth", "label": { "$t": "settings.injectDepth" }, "description": { "$t": "settings.injectDepth.description" }, "min": 0, "max": 20, "step": 1, "default": 4 },
+        { "type": "textarea", "key": "recallTemplate", "label": { "$t": "settings.recallTemplate" }, "description": { "$t": "settings.recallTemplate.description" }, "minLines": 2, "maxLines": 6, "default": "__DEFAULT_RECALL_TEMPLATE__" },
+
+        { "type": "break" },
+        { "type": "header", "label": { "$t": "settings.header.other" } },
+        { "type": "slider", "key": "timeoutSeconds", "label": { "$t": "settings.timeoutSeconds" }, "description": { "$t": "settings.timeoutSeconds.description" }, "min": 5, "max": 120, "step": 5, "default": 30 },
+        { "type": "select", "key": "pageTheme", "label": { "$t": "settings.pageTheme" }, "description": { "$t": "settings.pageTheme.description" }, "default": "auto",
+          "options": [
+            { "value": "auto", "label": { "$t": "settings.pageTheme.auto" } },
+            { "value": "light", "label": { "$t": "settings.pageTheme.light" } },
+            { "value": "dark", "label": { "$t": "settings.pageTheme.dark" } }
+          ] },
+        { "type": "switch", "key": "notifications", "label": { "$t": "settings.notifications" }, "description": { "$t": "settings.notifications.description" }, "default": true }
+      ]
+    }
+  }
+}
