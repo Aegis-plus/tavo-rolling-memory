@@ -65,6 +65,8 @@ for (const a of [...c.inputActions, ...c.sidebar]) {
   check(l.length >= 1 && l.length <= 48 && !l.includes('\n'), `action label "${l}" must be 1-48 chars`);
 }
 for (const f of c.settings.schema) {
+  // Tavo's docs also list header, info, divider and break, but Tavo Hub refused 'header' on upload.
+  check(['switch', 'select', 'slider', 'text', 'textarea'].includes(f.type), `settings type may be refused by Tavo Hub: ${f.type}`);
   if (f.label) check(L(f.label).length <= 80, `settings label too long: ${f.key || f.type}`);
   if (f.description) check(L(f.description).length <= 500, `settings description too long (${L(f.description).length}): ${f.key}`);
   if (f.text) check(L(f.text).length <= 500, `info text too long: ${L(f.text).length}`);
