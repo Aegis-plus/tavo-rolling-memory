@@ -71,6 +71,15 @@ for (const f of c.settings.schema) {
   if (f.options) for (const o of f.options) check(L(o.label).length <= 80, `option label too long: ${f.key}`);
   if (f.type === 'slider') check(f.max > f.min && f.default >= f.min && f.default <= f.max, `slider range: ${f.key}`);
 }
+// The plugin list shows the first 120 characters of the description.
+check(L(manifest.description).split('\n')[0].length <= 120, 'first line of the description must fit in 120 characters');
+// Images.
+const images = [manifest.cover, ...c.inputActions.map((a) => a.icon)].filter(Boolean);
+for (const f of images) {
+  const file = path.join(SRC, f);
+  check(fs.existsSync(file), `missing image: ${f}`);
+  if (fs.existsSync(file)) check(fs.statSync(file).size <= 256 * 1024, `image over 256 KB: ${f}`);
+}
 // Code syntax.
 for (const [name, code] of [['entry.js', entryJs], ['panel script', core + '\n' + panelMain]]) {
   try { new vm.Script(code, { filename: name }); } catch (e) { problems.push(`${name}: syntax error: ${e.message}`); }
@@ -89,6 +98,11 @@ fs.writeFileSync(path.join(OUT, 'manifest.json'), JSON.stringify(manifest, null,
 fs.writeFileSync(path.join(OUT, 'entry.js'), entryJs);
 fs.writeFileSync(path.join(OUT, 'ui', 'panel.html'), panelHtml);
 fs.writeFileSync(path.join(OUT, 'locales', 'en.json'), JSON.stringify(en, null, 2) + '\n');
+
+for (const f of images) {
+  fs.mkdirSync(path.dirname(path.join(OUT, f)), { recursive: true });
+  fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
+}
 
 execFileSync('python3', ['-c', `
 import zipfile, os, sys

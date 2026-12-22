@@ -2,10 +2,11 @@
   "specVersion": 2,
   "id": "com.rollingmemory.tavo",
   "name": { "$t": "plugin.name" },
-  "version": "1.2.1",
+  "version": "1.2.2",
   "author": "Rolling Memory",
   "description": { "$t": "plugin.description" },
   "releaseNotes": { "$t": "plugin.releaseNotes" },
+  "cover": "cover.png",
   "entry": "entry.js",
   "localization": {
     "defaultLocale": "en",
@@ -14,8 +15,8 @@
   "permissions": ["generate", "message", "variable", "file", "network"],
   "contributes": {
     "inputActions": [
-      { "id": "summarize-now", "label": { "$t": "actions.summarizeNow" } },
-      { "id": "open-memories", "label": { "$t": "actions.openMemories" } }
+      { "id": "summarize-now", "label": { "$t": "actions.summarizeNow" }, "icon": "icons/summarize.png" },
+      { "id": "open-memories", "label": { "$t": "actions.openMemories" }, "icon": "icons/memories.png" }
     ],
     "sidebar": [
       { "id": "memories", "label": { "$t": "actions.openMemories" } }

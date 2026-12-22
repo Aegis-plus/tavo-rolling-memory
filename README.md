@@ -1,10 +1,17 @@
-# Rolling Memory: a Tavo plugin
+![Rolling Memory: long-term memory for Tavo roleplays](assets/banner.png)
 
-Long-term memory for long roleplays. It automatically summarizes older messages, hides them to save context, stores the summaries in vector storage, and recalls the most relevant ones before each AI reply.
+# Rolling Memory
+
+A [Tavo](https://docs.tavoai.dev/en/) plugin that gives long roleplays long-term memory. Old messages become summaries, and the right ones come back when they matter.
+
+- **Summarizes as you play.** Older messages are summarized in batches and saved as memories. Your newest messages are never touched.
+- **Saves context.** Summarized messages are hidden from the AI but stay in your chat, and you can show them again anytime.
+- **Remembers what matters.** Before each reply, the AI gets the memories most related to what is happening now, even from hundreds of messages ago.
+- **Keeps you in control.** Read, edit, add, delete and export memories on a page inside the chat.
 
 ## Install
 
-1. Download `rolling-memory.tpg` from the latest release on this repository's **Releases** page.
+1. Download `rolling-memory.tpg` from the [latest release](https://github.com/Aegis-plus/tavo-rolling-memory/releases/latest).
 2. In Tavo: **More → Plugins → Install** (top right) → **Import plugin from file** → choose the file → confirm → enable it.
 3. Turn on **Advanced Rendering** in the chat you want to use it in. Plugins only run there.
 4. Open the plugin's settings and fill in **Embedding API URL**, **API key** and **Embedding model**.
@@ -57,6 +64,7 @@ After changing the embedding model, use **Memories → Tools → Re-embed all** 
 ## Development
 
 - Source is in `src/`. Run `node build.js` to build `dist/rolling-memory.tpg`. The build also checks text limits and locale keys.
+- Artwork sources are the SVG files in `assets/`. The plugin uses the PNG versions in `src/cover.png` and `src/icons/`.
 - `dist/` is not in the repository; the built file is attached to each release.
 - Run `node test/simulate.js` to test summarizing, hiding, recall and memory management against a simulated Tavo.
 - Run `node test/panel-preview.js <folder>` to test the Memories page in Chromium and save screenshots there (needs Playwright and a build first).
