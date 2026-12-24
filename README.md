@@ -7,7 +7,7 @@ A [Tavo](https://docs.tavoai.dev/en/) plugin that gives long roleplays long-term
 - **Summarizes as you play.** Older messages are summarized in batches and saved as memories. Your newest messages are never touched.
 - **Saves context.** Summarized messages are hidden from the AI but stay in your chat, and you can show them again anytime.
 - **Remembers what matters.** Before each reply, the AI gets the memories most related to what is happening now, even from hundreds of messages ago.
-- **Keeps you in control.** Read, edit, add, delete and export memories on a page inside the chat.
+- **Keeps you in control.** Read, edit, regenerate, add, delete and export memories on a page inside the chat.
 
 ## Install
 
@@ -33,8 +33,16 @@ Example: at message 30, messages 1–20 are summarized and 1–16 are hidden. At
 - **+ menu in the chat input:** *Summarize now* and *Memories*
 - **Right sidebar:** *Memories*
 - **Memories page** (opens over the chat; the arrow at the top left goes back):
-  - *Memories* tab: browse, edit, add, delete, and show hidden messages again
+  - *Memories* tab: browse, edit, regenerate, add, delete, and show hidden messages again
   - *Tools* tab: status, summary preset, test embedding, test summary model, re-embed all, export, clear all, and *Test recall* (folded at the bottom) to check which memories match a message
+
+## Fixing a bad summary
+
+- **Regenerate** writes the memory again from the same messages. The old text stays until the new one is ready.
+- **Delete** asks what to do with its messages: summarize them again, or let the AI forget that part.
+- If memories were deleted before version 1.3.0, **Tools → Summarize missing messages** makes new ones. The button only shows up when something is missing.
+
+If summaries keep getting cut off, raise **Maximum summary length** first. Reasoning models also use these tokens for thinking.
 
 ## Summary model
 

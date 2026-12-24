@@ -38,13 +38,17 @@ The user's settings are X `interval` (20), Y `keepRecent` (10) and Z `keepVisibl
 - Memories: Tavo vector collection `rolling_memory`. If Tavo refuses our vectors, the JSON file `rolling-memory-store.json` with cosine similarity in JS. The backend is chosen on the first write in a chat and kept in state.
 - State: chat variable `rolling_memory_state`. Preferences such as the summary preset: global variable `rolling_memory_prefs`.
 
-**Events between entry and page:** `rm-toggle`, `rm-changed`, `rm-summarize-now`.
+**Events between entry and page:** `rm-toggle`, `rm-changed`, `rm-summarize-now`, `rm-redo`, `rm-regenerate`.
+
+**Summarizing again:** `cursorId` only says how far summarizing got. When a memory is deleted to be summarized again, its messages are shown and its range goes into `state.redo`, which `runSummaries` handles after new batches. The new memory keeps the old `seq`, so story order stays right. "Delete only" leaves a gap on purpose. `missingRanges` finds gaps, and Tools offers to fill them.
 
 ## Rules to keep
 
 - Existing users have data. Don't rename the plugin id, setting keys, collection, variables or file names without a migration.
-- Only `entry-main.js` starts summaries. The page asks through `rm-summarize-now`, so two jobs never overlap.
+- Only `entry-main.js` starts summaries. The page asks through events, so two jobs never overlap.
 - Save the memory and the cursor before hiding messages. If something fails, nothing may be hidden without a memory.
+- After a slow AI call, reload state and messages before writing. The page may have changed them.
+- Find a memory's messages with `rangeOf`, not by position: positions shift when messages are deleted.
 - Messages the user hid are left out of summaries. Only ids in `hiddenIds` may be shown again.
 - `tavo.message.update` needs `content`, and un-hides the message if `hidden` is left out. Use `setHidden`.
 - Recall must never block a reply: keep the timeout, and continue without memories on error.

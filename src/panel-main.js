@@ -14,6 +14,7 @@
     expanded: {},
     editingId: null,
     adding: false,
+    regenerating: null, // id of the memory being written again
     draft: '', // text being edited or added; survives re-renders and failed saves
     testOpen: false,
     searchQuery: '',
@@ -98,8 +99,8 @@
       el('span', { text: '#' + (d.seq || '?') }),
       d.kind === 'manual' ? el('span', { text: t('panel.manual') }) : null,
       d.count ? el('span', { text: t('panel.coversMessages', { count: d.count, from: (d.fromPos || 0) + 1, to: (d.toPos || 0) + 1 }) }) : null,
-      el('span', { text: formatDate(d.editedAt || d.createdAt) }),
-      d.editedAt ? el('span', { text: t('panel.edited') }) : null
+      el('span', { text: formatDate(d.editedAt || d.regeneratedAt || d.createdAt) }),
+      d.editedAt ? el('span', { text: t('panel.edited') }) : d.regeneratedAt ? el('span', { text: t('panel.regenerated') }) : null
     ]);
 
     if (editing) {
@@ -131,9 +132,19 @@
     return el('div', { class: 'rm-item' }, [
       meta, textEl,
       el('div', { class: 'rm-row' }, [
-        el('button', { class: 'rm-btn', type: 'button', disabled: view.working, text: t('panel.edit'), onclick: function () {
+        el('button', { class: 'rm-btn', type: 'button', disabled: view.working || view.regenerating === m.id, text: t('panel.edit'), onclick: function () {
           view.editingId = m.id; view.adding = false; view.draft = m.text; render();
         } }),
+        d.fromId !== undefined ? el('button', { class: 'rm-btn', type: 'button', disabled: view.working || view.regenerating, text: t(view.regenerating === m.id ? 'panel.regenerating' : 'panel.regenerate'), onclick: async function () {
+          if (d.editedAt) {
+            var replace = t('confirm.regenerateYes');
+            if ((await confirmAsk(t('confirm.regenerate'), [replace, t('panel.cancel')])) !== replace) return;
+          }
+          view.regenerating = m.id;
+          setStatus(t('status.regenerating'));
+          render();
+          tavo.plugin.emit('rm-regenerate', { id: m.id });
+        } }) : null,
         d.fromId !== undefined ? el('button', { class: 'rm-btn', type: 'button', disabled: view.working, text: t('panel.unhide'), onclick: function () {
           work(t('status.working'), async function () {
             var n = await RM.unhideForMemory(m.id);
@@ -141,16 +152,19 @@
             return t('status.unhidden', { count: n });
           });
         } }) : null,
-        el('button', { class: 'rm-btn rm-danger', type: 'button', disabled: view.working, text: t('panel.delete'), onclick: async function () {
-          var onlyDelete = t('confirm.deleteOnly');
-          var deleteShow = t('confirm.deleteAndShow');
-          var options = d.fromId !== undefined ? [onlyDelete, deleteShow, t('panel.cancel')] : [onlyDelete, t('panel.cancel')];
+        el('button', { class: 'rm-btn rm-danger', type: 'button', disabled: view.working || view.regenerating === m.id, text: t('panel.delete'), onclick: async function () {
+          var auto = d.fromId !== undefined;
+          var onlyDelete = auto ? t('confirm.deleteForget') : t('confirm.deleteOnly');
+          var deleteAgain = t('confirm.deleteAgain');
+          var options = auto ? [deleteAgain, onlyDelete, t('panel.cancel')] : [onlyDelete, t('panel.cancel')];
           var answer = await confirmAsk(t('confirm.delete'), options);
-          if (answer !== onlyDelete && answer !== deleteShow) return;
+          if (answer !== onlyDelete && answer !== deleteAgain) return;
           work(t('status.working'), async function () {
-            await RM.deleteMemory(m.id, answer === deleteShow);
+            var queued = await RM.deleteMemory(m.id, answer === deleteAgain);
             await refresh();
-            return t('status.deleted');
+            if (!queued) return t('status.deleted');
+            tavo.plugin.emit('rm-redo', {});
+            return t('status.deletedAgain');
           });
         } })
       ])
@@ -252,10 +266,21 @@
           el('span', { text: t('tools.pending') }), el('span', { text: String(info.pending) }),
           el('span', { text: t('tools.untilNext') }), el('span', { text: s.autoSummarize ? String(info.untilNext) : t('tools.autoOff') }),
           el('span', { text: t('tools.hidden') }), el('span', { text: String(info.hiddenByPlugin) }),
+          info.missing ? el('span', { text: t('tools.missing') }) : null, info.missing ? el('span', { text: String(info.missing) }) : null,
           el('span', { text: t('tools.storage') }), el('span', { text: backendName }),
           el('span', { text: t('tools.embedding') }), el('span', { text: s.embeddingSource === 'tavo' ? t('tools.embeddingTavo') : s.embeddingModel }),
           el('span', { text: t('tools.summaryModel') }), el('span', { text: s.summarySource === 'api' ? (s.summaryModel || '—') : t('tools.summaryChat') })
-        ])
+        ]),
+        info.missing ? el('div', { class: 'rm-row' }, [
+          el('button', { class: 'rm-btn rm-primary', type: 'button', disabled: view.working, text: t('tools.fixMissing'), onclick: function () {
+            work(t('status.working'), async function () {
+              await RM.queueMissing();
+              tavo.plugin.emit('rm-redo', {});
+              return t('status.summarizeRequested');
+            });
+          } })
+        ]) : null,
+        info.missing ? el('div', { class: 'rm-note', text: t('tools.missingNote') }) : null
       ]));
     }
 
@@ -420,7 +445,10 @@
     else if (root.hidden || (data && data.open)) open();
     else close();
   });
-  tavo.plugin.on('rm-changed', function () {
+  tavo.plugin.on('rm-changed', function (data) {
+    data = data || {};
+    if (data.regenerated && data.regenerated === view.regenerating) view.regenerating = null;
+    if (data.status !== undefined && !root.hidden) setStatus(data.status);
     if (!root.hidden && !view.editingId && !view.adding) refresh();
   });
   tavo.plugin.i18n.onChange(function () { render(); });

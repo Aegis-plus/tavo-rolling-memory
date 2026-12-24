@@ -151,7 +151,7 @@ var RM = (function () {
   // ---------- state ----------
 
   function emptyState() {
-    return { v: 1, cursorId: null, cursorPos: -1, hideCursorId: null, hidePos: -1, seq: 0, latestId: null, backend: null, hiddenIds: [] };
+    return { v: 1, cursorId: null, cursorPos: -1, hideCursorId: null, hidePos: -1, seq: 0, latestId: null, backend: null, hiddenIds: [], redo: [] };
   }
 
   async function loadState() {
@@ -160,6 +160,7 @@ var RM = (function () {
     var base = emptyState();
     for (var k in s) base[k] = s[k];
     if (!Array.isArray(base.hiddenIds)) base.hiddenIds = [];
+    if (!Array.isArray(base.redo)) base.redo = []; // message ranges to summarize again
     return base;
   }
 
@@ -408,6 +409,24 @@ var RM = (function () {
     return Math.min(fallbackPos, conv.length - 1);
   }
 
+  // Where a memory's messages are now: [first, last], or null if none are left.
+  // Ids decide. Remembered positions shift when messages are deleted, so they are
+  // only used with loose = true, where a wrong guess does no harm.
+  function rangeOf(conv, d, loose) {
+    if (!d || d.fromId === undefined || d.fromId === null) return null;
+    var a = -1, b = -1;
+    for (var i = 0; i < conv.length; i++) {
+      var id = conv[i].id;
+      if (id === d.fromId || id === d.toId || (id > d.fromId && id < d.toId)) { if (a < 0) a = i; b = i; }
+    }
+    if (a >= 0) return [a, b];
+    if (loose && d.fromPos < conv.length) return [d.fromPos, Math.min(d.toPos, conv.length - 1)];
+    return null;
+  }
+
+  // Hidden by the user (not by this plugin), e.g. out-of-character notes.
+  function hiddenByUser(m, state) { return m.hidden && state.hiddenIds.indexOf(m.id) < 0; }
+
   var nameCache = {};
   async function speakerName(m) {
     if (m.role === 'user') return t('label.user');
@@ -424,11 +443,11 @@ var RM = (function () {
     return name;
   }
 
-  async function transcriptOf(messages) {
+  async function transcriptOf(messages, state) {
     var lines = [];
     for (var i = 0; i < messages.length; i++) {
       var m = messages[i];
-      if (m.hidden) continue; // hidden by the user, e.g. out-of-character notes
+      if (hiddenByUser(m, state)) continue;
       var text = stripMarkup(m.content).slice(0, 6000);
       if (!text) continue;
       lines.push((await speakerName(m)) + ': ' + text);
@@ -488,6 +507,7 @@ var RM = (function () {
   function cleanOutput(out) {
     return String(out || '')
       .replace(/<think>[\s\S]*?<\/think>/gi, '') // reasoning models
+      .replace(/<think>[\s\S]*$/i, '') // cut off while still thinking: there is no summary
       .trim();
   }
 
@@ -516,56 +536,72 @@ var RM = (function () {
     return { text: text, ms: Date.now() - started };
   }
 
+  function newestAuto(items, beforeSeq) {
+    var best = null;
+    items.forEach(function (r) {
+      if (r.data.kind !== 'auto' || (beforeSeq !== undefined && r.data.seq >= beforeSeq)) return;
+      if (!best || r.data.seq > best.data.seq) best = r;
+    });
+    return best;
+  }
+
+  // Writes and embeds a summary of conv[a..b]. Saves nothing. Null if there is nothing to summarize.
+  async function writeSummary(state, conv, a, b, seq, s) {
+    var transcript = await transcriptOf(conv.slice(a, b + 1), state);
+    if (!transcript) return null;
+    var prev = newestAuto(await storeList(state), seq);
+    var text = await generateSummary(transcript, prev ? prev.text : '', s);
+    var emb = await embed([text], s);
+    return { text: text, vector: emb.vectors[0], spaceId: emb.spaceId };
+  }
+
+  function rangeData(conv, a, b, seq) {
+    return {
+      seq: seq, kind: 'auto',
+      fromId: conv[a].id, toId: conv[b].id, fromPos: a, toPos: b, count: b - a + 1,
+      createdAt: new Date().toISOString()
+    };
+  }
+
+  async function hideRange(state, conv, a, b) {
+    try {
+      for (var i = Math.max(0, a); i <= b && i < conv.length; i++) {
+        if (conv[i].hidden) continue;
+        await setHidden(conv[i], true);
+        state.hiddenIds.push(conv[i].id);
+      }
+    } finally {
+      await saveState(state); // also after a failure, so we still know which messages we hid
+    }
+  }
+
   // Summarizes one batch, saves it, then hides older messages.
   async function summarizeBatch(state, conv, start, batch, s) {
-    var transcript = await transcriptOf(batch);
-    var last = batch[batch.length - 1];
-    var endPos = start + batch.length - 1;
+    var seq = (state.seq || 0) + 1;
+    var data = rangeData(conv, start, start + batch.length - 1, seq);
+    var made = await writeSummary(state, conv, data.fromPos, data.toPos, seq, s);
 
-    if (transcript) {
-      var previous = '';
-      if (state.latestId) {
-        var prev = await storeGet(state, state.latestId);
-        if (prev) previous = prev.text;
-      }
-      var text = await generateSummary(transcript, previous, s);
-      var emb = await embed([text], s);
-      var seq = (state.seq || 0) + 1;
-      var entry = {
-        id: newId(),
-        text: text,
-        vector: emb.vectors[0],
-        data: {
-          seq: seq,
-          kind: 'auto',
-          fromId: batch[0].id,
-          toId: last.id,
-          fromPos: start,
-          toPos: endPos,
-          count: batch.length,
-          createdAt: new Date().toISOString()
-        }
-      };
-      await storeUpsert(state, emb.spaceId, [entry]);
-      state.seq = seq;
+    // Writing takes a while. Reload, so changes made in the meantime are not overwritten.
+    var cursorBefore = state.cursorId;
+    state = await loadState();
+    if (state.cursorId !== cursorBefore) return; // e.g. Clear all: start over with the new state
+    if (made) {
+      data.seq = (state.seq || 0) + 1;
+      var entry = { id: newId(), text: made.text, vector: made.vector, data: data };
+      await storeUpsert(state, made.spaceId, [entry]);
+      state.seq = data.seq;
       state.latestId = entry.id;
     }
-
-    state.cursorId = last.id;
-    state.cursorPos = endPos;
+    state.cursorId = data.toId;
+    state.cursorPos = data.toPos;
     await saveState(state);
 
     if (s.hideSummarized) {
-      var hideEnd = endPos - s.keepVisible;
+      conv = await conversation();
+      var hideEnd = indexOfId(conv, data.toId, data.toPos) - s.keepVisible;
       var hideStart = indexOfId(conv, state.hideCursorId, state.hidePos) + 1;
-      for (var i = hideStart; i <= hideEnd; i++) {
-        var m = conv[i];
-        if (!m.hidden) {
-          await setHidden(m, true);
-          state.hiddenIds.push(m.id);
-        }
-      }
       if (hideEnd >= hideStart) {
+        await hideRange(state, conv, hideStart, hideEnd);
         state.hideCursorId = conv[hideEnd].id;
         state.hidePos = hideEnd;
         await saveState(state);
@@ -573,8 +609,132 @@ var RM = (function () {
     }
   }
 
+  // ---------- summarizing again ----------
+  // state.redo lists ranges whose memory was deleted: {fromId, toId, fromPos, toPos, seq?}.
+
+  function sameRange(x, y) { return x.fromId === y.fromId && x.toId === y.toId; }
+  function withoutRange(list, r) { return list.filter(function (x) { return !sameRange(x, r); }); }
+
+  // A number that puts a new memory between its neighbors in story order.
+  function seqForRange(items, conv, a, state) {
+    var before = 0, after = (state.seq || 0) + 1, used = {};
+    items.forEach(function (it) {
+      used[it.data.seq] = true;
+      var r = rangeOf(conv, it.data, true);
+      if (!r) return;
+      if (r[0] < a) before = Math.max(before, it.data.seq);
+      else after = Math.min(after, it.data.seq);
+    });
+    for (var n = Math.floor(before) + 1; n < after; n++) if (!used[n]) return n;
+    return after > before ? (before + after) / 2 : before;
+  }
+
+  // Summarizes the first range in state.redo. Returns 1 if a memory was made.
+  async function redoNext(s, onBatch) {
+    var state = await loadState();
+    var job = state.redo[0];
+    var conv = await conversation();
+    var r = rangeOf(conv, job);
+    var made = null, seq, data;
+    if (r) {
+      var items = await storeList(state);
+      var taken = items.some(function (it) { return it.data.seq === job.seq; });
+      seq = job.seq !== undefined && !taken ? job.seq : seqForRange(items, conv, r[0], state);
+      data = rangeData(conv, r[0], r[1], seq);
+      if (onBatch) onBatch(data.count);
+      try {
+        made = await writeSummary(state, conv, r[0], r[1], seq, s);
+      } catch (e) {
+        // Keep it for later, behind the others, so one bad range can't block the rest.
+        state = await loadState();
+        if (state.redo.some(function (x) { return sameRange(x, job); })) {
+          state.redo = withoutRange(state.redo, job).concat([job]);
+          await saveState(state);
+        }
+        throw e;
+      }
+    }
+
+    state = await loadState();
+    if (!state.redo.some(function (x) { return sameRange(x, job); })) return 0; // e.g. Clear all
+    if (made) {
+      await storeUpsert(state, made.spaceId, [{ id: newId(), text: made.text, vector: made.vector, data: data }]);
+      state.seq = Math.max(state.seq || 0, Math.ceil(seq));
+      var latest = newestAuto(await storeList(state));
+      state.latestId = latest ? latest.id : null;
+    }
+    state.redo = withoutRange(state.redo, job);
+    await saveState(state);
+
+    if (made && s.hideSummarized) {
+      // Messages after the hide cursor are meant to stay visible for now.
+      conv = await conversation();
+      r = rangeOf(conv, data);
+      if (r) await hideRange(state, conv, r[0], Math.min(r[1], indexOfId(conv, state.hideCursorId, state.hidePos)));
+    }
+    return made ? 1 : 0;
+  }
+
+  // Messages counted as summarized that no memory covers, as ranges of at most one batch.
+  function missingRanges(state, conv, items, s) {
+    var end = indexOfId(conv, state.cursorId, state.cursorPos);
+    var covered = {};
+    items.forEach(function (it) {
+      var r = rangeOf(conv, it.data, true);
+      if (r) for (var i = r[0]; i <= r[1]; i++) covered[i] = true;
+    });
+    var out = [], run = null;
+    for (var i = 0; i <= end; i++) {
+      if (covered[i]) { run = null; continue; }
+      if (hiddenByUser(conv[i], state) || !stripMarkup(conv[i].content)) continue;
+      if (!run || run.count >= s.interval) {
+        run = { fromId: conv[i].id, fromPos: i, count: 0 };
+        out.push(run);
+      }
+      run.toId = conv[i].id; run.toPos = i; run.count++;
+    }
+    return out;
+  }
+
+  // Queues every summarized message that has no memory. Returns the number of messages.
+  async function queueMissing() {
+    var state = await loadState();
+    var conv = await conversation();
+    var ranges = missingRanges(state, conv, await storeList(state), settings());
+    // Replaces the queue: queued ranges have no memory either, so they are included.
+    var total = 0;
+    state.redo = ranges.map(function (r) {
+      total += r.count;
+      var known = state.redo.find(function (x) { return sameRange(x, r); });
+      return known || { fromId: r.fromId, toId: r.toId, fromPos: r.fromPos, toPos: r.toPos };
+    });
+    await saveState(state);
+    return total;
+  }
+
+  // Writes a new text for an existing memory. The old text stays until the new one is ready.
+  async function regenerateMemory(id) {
+    var s = settings();
+    var state = await loadState();
+    var mem = await storeGet(state, id);
+    if (!mem) throw makeError('not_found', t('error.notFound'));
+    var conv = await conversation();
+    var r = rangeOf(conv, mem.data);
+    var made = r ? await writeSummary(state, conv, r[0], r[1], mem.data.seq, s) : null;
+    if (!made) throw makeError('not_found', t('error.noMessages'));
+    state = await loadState();
+    mem = await storeGet(state, id);
+    if (!mem) throw makeError('not_found', t('error.notFound')); // deleted in the meantime
+    var data = mem.data;
+    delete data.editedAt;
+    data.regeneratedAt = new Date().toISOString();
+    await storeUpsert(state, made.spaceId, [{ id: id, text: made.text, vector: made.vector, data: data }]);
+    await saveState(state);
+  }
+
   // Looks at unsummarized messages and summarizes full batches.
   // manual = true also summarizes a final, smaller batch.
+  // redoOnly = true only summarizes the ranges in state.redo.
   async function pendingInfo(s) {
     s = s || settings();
     var state = await loadState();
@@ -588,15 +748,19 @@ var RM = (function () {
     opts = opts || {};
     var s = settings();
     var made = 0;
-    for (var guard = 0; guard < 100; guard++) {
+    for (var guard = 0; guard < 100 && !opts.redoOnly; guard++) {
       var p = await pendingInfo(s);
       if (p.available <= 0) break;
       if (!opts.manual && p.available < s.interval) break;
       var batch = p.conv.slice(p.start, p.start + Math.min(s.interval, p.available));
       if (!batch.length) break;
-      if (opts.onBatch) opts.onBatch(made + 1, batch.length);
+      if (opts.onBatch) opts.onBatch(batch.length);
       await summarizeBatch(p.state, p.conv, p.start, batch, s);
       made++;
+    }
+    // After the new messages, so a range that keeps failing never holds those up.
+    for (guard = 0; guard < 100 && (await loadState()).redo.length; guard++) {
+      made += await redoNext(s, opts.onBatch);
     }
     return made;
   }
@@ -681,12 +845,11 @@ var RM = (function () {
   async function unhideForMemory(id) {
     var state = await loadState();
     var mem = await storeGet(state, id);
-    if (!mem || !mem.data || mem.data.fromId === undefined) return 0;
     var conv = await conversation();
-    var a = indexOfId(conv, mem.data.fromId, mem.data.fromPos);
-    var b = indexOfId(conv, mem.data.toId, mem.data.toPos);
+    var r = mem && rangeOf(conv, mem.data);
+    if (!r) return 0;
     var n = 0;
-    for (var i = Math.max(0, a); i <= b && i < conv.length; i++) {
+    for (var i = r[0]; i <= r[1]; i++) {
       var m = conv[i];
       var k = state.hiddenIds.indexOf(m.id);
       if (m.hidden && k >= 0) {
@@ -699,19 +862,32 @@ var RM = (function () {
     return n;
   }
 
-  async function deleteMemory(id, alsoUnhide) {
-    if (alsoUnhide) await unhideForMemory(id);
+  // again = true: its messages count as not summarized. They are shown to the AI again
+  // and queued, so they get a new memory. Returns whether anything was queued.
+  // again = false: the AI forgets this part.
+  async function deleteMemory(id, again) {
+    if (again) await unhideForMemory(id);
     var state = await loadState();
-    await storeRemove(state, [id]);
-    if (state.latestId === id) {
-      var rest = await storeList(state);
-      var best = null;
-      rest.forEach(function (r) {
-        if (r.data && r.data.kind === 'auto' && (!best || r.data.seq > best.data.seq)) best = r;
-      });
-      state.latestId = best ? best.id : null;
+    var mem = await storeGet(state, id);
+    var job = null;
+    if (again && mem && rangeOf(await conversation(), mem.data)) {
+      var d = mem.data;
+      job = { fromId: d.fromId, toId: d.toId, fromPos: d.fromPos, toPos: d.toPos, seq: d.seq };
+      state.redo = withoutRange(state.redo, job).concat([job]);
+      await saveState(state); // before deleting, so the range can't get lost
     }
-    await saveState(state);
+    try {
+      await storeRemove(state, [id]);
+    } catch (e) {
+      if (job) { state.redo = withoutRange(state.redo, job); await saveState(state); }
+      throw e;
+    }
+    if (state.latestId === id) {
+      var latest = newestAuto(await storeList(state));
+      state.latestId = latest ? latest.id : null;
+      await saveState(state);
+    }
+    return !!job;
   }
 
   // Deletes all memories, shows every message this plugin hid, and starts over.
@@ -778,10 +954,15 @@ var RM = (function () {
     var p = await pendingInfo(s);
     var info = { count: 0, spaceId: null };
     try { info = await storeInfo(p.state); } catch (e) { /* none yet */ }
+    var missing = 0;
+    try {
+      missingRanges(p.state, p.conv, await storeList(p.state), s).forEach(function (r) { missing += r.count; });
+    } catch (e) { /* unknown */ }
     return {
       backend: p.state.backend,
       count: info.count || 0,
       spaceId: info.spaceId,
+      missing: missing,
       total: p.conv.length,
       summarizedUpTo: p.start,
       pending: p.pending,
@@ -804,6 +985,8 @@ var RM = (function () {
     addMemory: addMemory,
     editMemory: editMemory,
     deleteMemory: deleteMemory,
+    regenerateMemory: regenerateMemory,
+    queueMissing: queueMissing,
     unhideForMemory: unhideForMemory,
     clearAll: clearAll,
     searchMemories: searchMemories,

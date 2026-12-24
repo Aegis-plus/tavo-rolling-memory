@@ -29,6 +29,7 @@ function makeTavo({ vectorAcceptsCustomSpace, config = {} }) {
   let nextId = 1;
   const messages = [];
   const log = { generatePrompts: [], fetchCalls: 0 };
+  const hooks = {}; // hooks.generate replaces the chat model's answer
 
   const cosine = (a, b) => { let d = 0, x = 0, y = 0; for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; x += a[i] ** 2; y += b[i] ** 2; } return x && y ? d / Math.sqrt(x * y) : 0; };
   const clone = (o) => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
@@ -96,6 +97,7 @@ function makeTavo({ vectorAcceptsCustomSpace, config = {} }) {
       async isAvailable() { return true; },
       async generate(prompt) {
         log.generatePrompts.push(prompt);
+        if (hooks.generate) return hooks.generate(prompt);
         const part = prompt.split('Conversation excerpt:\n')[1] || '';
         const firstLine = part.split('\n')[0];
         return 'SUMMARY of ' + (part.match(/\n\n/g) || []).length + ' gaps, starting with: ' + firstLine;
@@ -127,17 +129,21 @@ function makeTavo({ vectorAcceptsCustomSpace, config = {} }) {
     return m;
   }
 
-  return { tavo, fetch, handlers, vars, files, toasts, messages, addMessage, log, collections };
+  return { tavo, fetch, handlers, vars, files, toasts, messages, addMessage, log, hooks, collections };
 }
 
-async function run(label, opts) {
+function start(opts) {
   const env = makeTavo(opts);
-  env.label = label;
   // Fast timers: run scheduled callbacks almost immediately.
   const ctx = { tavo: env.tavo, fetch: env.fetch, console: { log() {}, warn() {} }, AbortController, Promise, Date, JSON, Math,
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 5)), clearTimeout };
   vm.createContext(ctx);
   vm.runInContext(entryJs, ctx);
+  return { env, ctx };
+}
+
+async function run(label, opts) {
+  const { env, ctx } = start(opts);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const fire = async (type, ev) => { for (const h of env.handlers[type] || []) await h(ev); };
   const settle = async () => { for (let i = 0; i < 40; i++) await sleep(5); };
@@ -156,8 +162,119 @@ async function run(label, opts) {
   return { env, state, hidden, fire, settle, ctx };
 }
 
-(async () => {
-  for (const vectorAcceptsCustomSpace of [true, false]) {
+// Bad summaries: delete and summarize again, regenerate, and fill gaps left by older versions.
+const plain = (x) => JSON.parse(JSON.stringify(x)); // objects from the vm have other prototypes
+async function badSummaries(vectorAcceptsCustomSpace) {
+  const label = 'bad summaries, ' + (vectorAcceptsCustomSpace ? 'vector' : 'file');
+  const { env, ctx } = start({ vectorAcceptsCustomSpace, config: {} });
+  const RM = ctx.RM;
+  const emit = env.tavo.plugin.emit;
+  const state = () => env.vars.chat.rolling_memory_state;
+  const hiddenIds = () => env.messages.filter((m) => m.hidden).map((m) => m.id);
+  const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+  const until = async (what, ok) => {
+    for (let i = 0; i < 400; i++) { if (await ok()) return; await new Promise((r) => setTimeout(r, 5)); }
+    assert.fail(label + ': timed out waiting for: ' + what);
+  };
+  const idle = () => new Promise((r) => setTimeout(r, 80));
+  const excerpt = (n) => env.log.generatePrompts[n].split('Conversation excerpt:\n')[1];
+  const events = [];
+  env.tavo.plugin.on('rm-changed', (d) => events.push(d));
+
+  for (let i = 1; i <= 70; i++) env.addMessage(i % 2 ? 'user' : 'assistant', `Msg ${i}: text`);
+  env.messages[4].hidden = true; // message 5 was hidden by the user
+  emit('message:added', {});
+  await until('three batches', () => state() && state().seq === 3 && state().hidePos === 55);
+  await idle();
+  let mems = await RM.listMemories();
+  assert.strictEqual((await RM.status()).missing, 0, label + ': nothing missing at first');
+
+  // Delete the middle memory and summarize again. The AI is unreachable at first.
+  env.hooks.generate = () => { throw new Error('offline'); };
+  assert.strictEqual(await RM.deleteMemory(mems[1].id, true), true);
+  assert.deepStrictEqual(hiddenIds(), [...range(1, 20), ...range(41, 56)], label + ': its messages are shown again');
+  emit('rm-redo', {});
+  await until('the error', () => events.some((e) => /offline/.test(e.status || '')));
+  assert.strictEqual(state().redo.length, 1, label + ': still queued after a failure');
+  assert.strictEqual((await RM.status()).missing, 20);
+  await idle();
+
+  // The next automatic check picks it up, without anyone pressing a button.
+  env.hooks.generate = () => 'SECOND TRY';
+  emit('message:added', {});
+  await until('the new memory', () => state().redo.length === 0 && hiddenIds().length === 56);
+  await idle();
+  mems = await RM.listMemories();
+  assert.deepStrictEqual(plain(mems).map((m) => m.data.seq), [1, 2, 3], label + ': back in its old place');
+  assert.strictEqual(mems[1].text, 'SECOND TRY');
+  assert.strictEqual(mems[1].data.fromId + '-' + mems[1].data.toId, '21-40');
+  assert.ok(excerpt(env.log.generatePrompts.length - 1).startsWith('User: Msg 21:'), label + ': same messages');
+  assert.deepStrictEqual(hiddenIds(), range(1, 56), label + ': hidden again, last 4 still visible');
+  assert.strictEqual(state().cursorId, 60, label + ': progress unchanged');
+  assert.strictEqual(state().latestId, mems[2].id, label + ': newest summary unchanged');
+
+  // Regenerate replaces the text in place, and only once the new text is ready.
+  env.hooks.generate = () => '<think>I was cut off here';
+  emit('rm-regenerate', { id: mems[0].id });
+  await until('the failed regenerate', () => events.some((e) => e.regenerated === mems[0].id));
+  assert.strictEqual((await RM.listMemories())[0].text, mems[0].text, label + ': old text kept after a failure');
+  env.hooks.generate = () => 'BETTER TEXT';
+  emit('rm-regenerate', { id: mems[0].id });
+  await until('the new text', async () => (await RM.listMemories())[0].text === 'BETTER TEXT');
+  await idle();
+  const regenerated = (await RM.listMemories())[0];
+  assert.strictEqual(regenerated.id, mems[0].id);
+  assert.ok(regenerated.data.regeneratedAt);
+  const last = excerpt(env.log.generatePrompts.length - 1);
+  assert.ok(last.includes('Msg 4:') && last.includes('Msg 20:'), label + ': messages hidden by the plugin are read');
+  assert.ok(!last.includes('Msg 5:'), label + ': messages hidden by the user are not');
+  assert.deepStrictEqual(hiddenIds(), range(1, 56), label + ': regenerate leaves hiding alone');
+
+  // Deleting while a job runs must not get lost when that job saves.
+  let release;
+  env.hooks.generate = () => new Promise((r) => { release = r; });
+  emit('rm-regenerate', { id: mems[0].id });
+  await until('the slow model', () => release);
+  await RM.deleteMemory(mems[2].id, true);
+  emit('rm-redo', {});
+  env.hooks.generate = () => 'NEW THIRD';
+  release('SLOW FIRST');
+  await until('both jobs', () => state().redo.length === 0);
+  await idle();
+  mems = await RM.listMemories();
+  assert.deepStrictEqual(plain(mems).map((m) => m.text), ['SLOW FIRST', 'SECOND TRY', 'NEW THIRD'], label + ': both done');
+  assert.strictEqual(state().latestId, mems[2].id, label + ': newest summary follows the new memory');
+  assert.deepStrictEqual(hiddenIds(), range(1, 56), label + ': messages 57-60 stay visible');
+
+  // Delete only: stays deleted until the user asks. This is also what older versions left behind.
+  await RM.deleteMemory(mems[0].id, false);
+  const old = state(); delete old.redo; // saved by 1.2.4
+  const calls = env.log.generatePrompts.length;
+  emit('message:added', {});
+  await idle(); await idle();
+  assert.strictEqual(env.log.generatePrompts.length, calls, label + ': delete only is respected');
+  assert.strictEqual((await RM.status()).missing, 19, label + ': 1-20 without message 5');
+  env.messages.splice(9, 1); // positions shift, ids don't
+  assert.strictEqual((await RM.status()).missing, 18);
+  assert.strictEqual(await RM.queueMissing(), 18);
+  env.hooks.generate = () => 'FILLED';
+  emit('rm-redo', {});
+  await until('the gap', () => state().redo.length === 0);
+  await idle();
+  mems = await RM.listMemories();
+  assert.deepStrictEqual(plain(mems).map((m) => [m.data.seq, m.text]), [[1, 'FILLED'], [2, 'SECOND TRY'], [3, 'NEW THIRD']], label + ': gap filled in story order');
+  assert.strictEqual((await RM.status()).missing, 0);
+
+  // Messages that are gone can't be summarized again.
+  env.messages.splice(0, 19);
+  emit('rm-regenerate', { id: mems[0].id });
+  await until('the message', () => events.some((e) => /no longer in this chat/.test(e.status || '')));
+  assert.strictEqual(await RM.deleteMemory(mems[0].id, true), false, label + ': nothing to queue');
+  assert.strictEqual((await RM.listMemories()).length, 2);
+  console.log('PASS ' + label);
+}
+
+async function normalUse(vectorAcceptsCustomSpace) {
     const label = vectorAcceptsCustomSpace ? 'vector backend' : 'file fallback';
     const { env, state, hidden, fire, settle, ctx } = await run(label, { vectorAcceptsCustomSpace });
 
@@ -206,8 +323,7 @@ async function run(label, opts) {
     console.log('PASS ' + label + ` (${env.log.fetchCalls} embedding calls, toasts: ${env.toasts.length})`);
   }
 
-  // Summary model = Plugin API.
-  {
+async function summaryApi() {
     const config = { summarySource: 'api', summaryApiUrl: 'https://example.test/v1/', summaryModel: 'small-model', apiKey: 'emb-key' };
     const { env, state, ctx } = await run('summary api', { vectorAcceptsCustomSpace: true, config });
     assert.strictEqual(state.seq, 2, 'api: two summaries');
@@ -220,5 +336,7 @@ async function run(label, opts) {
     const mems = await ctx.RM.listMemories();
     assert.ok(mems[0].text.startsWith('API SUMMARY: User: Msg 1'), 'api: memory text comes from the API: ' + mems[0].text);
     console.log('PASS summary api (' + calls.length + ' summary API calls)');
-  }
-})().catch((e) => { console.error('FAIL', e); process.exit(1); });
+}
+
+// Each case has its own fake Tavo, so they can run side by side.
+Promise.all([normalUse(true), normalUse(false), summaryApi(), badSummaries(true), badSummaries(false)]).catch((e) => { console.error('FAIL', e); process.exit(1); });

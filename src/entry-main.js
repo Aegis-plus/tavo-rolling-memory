@@ -3,6 +3,7 @@
   'use strict';
   var t = RM.t;
   var busy = false;
+  var redoWaiting = false; // asked for while another job was running
   var generating = false;
   var timer = null;
   var lastErrorToastAt = 0;
@@ -21,37 +22,68 @@
     toast(t(key, { message: RM.errorText(e) }));
   }
 
-  function changed() {
-    try { tavo.plugin.emit('rm-changed', {}); } catch (e) { /* panel may be closed */ }
+  // Tells the page to reload. data: {status: text to show, regenerated: memory id}
+  function changed(data) {
+    try { tavo.plugin.emit('rm-changed', data || {}); } catch (e) { /* panel may be closed */ }
   }
 
-  async function summarize(manual) {
+  // mode: 'auto', 'manual' (Summarize now) or 'redo' (only messages whose memory was deleted)
+  async function summarize(mode) {
+    var asked = mode !== 'auto';
     if (busy) {
-      if (manual) toast(t('toast.busy'));
+      if (mode === 'redo') redoWaiting = true;
+      else if (asked) { toast(t('toast.busy')); changed({ status: t('toast.busy') }); }
       return;
     }
     busy = true;
     var s = RM.settings();
     try {
       var made = await RM.runSummaries({
-        manual: manual,
-        onBatch: function (n, count) {
-          if (s.notify || manual) toast(t('toast.summarizing', { count: count }));
+        manual: mode === 'manual',
+        redoOnly: mode === 'redo',
+        onBatch: function (count) {
+          if (s.notify || asked) toast(t('toast.summarizing', { count: count }));
         }
       });
       if (made > 0) {
-        if (s.notify || manual) toast(t('toast.saved', { count: made }));
-        changed();
-      } else if (manual) {
-        toast(t('toast.nothingToSummarize', { keep: s.keepRecent }));
+        if (s.notify || asked) toast(t('toast.saved', { count: made }));
+        changed(asked ? { status: t('toast.saved', { count: made }) } : null);
+      } else if (asked) {
+        var nothing = mode === 'manual' ? t('toast.nothingToSummarize', { keep: s.keepRecent }) : '';
+        if (nothing) toast(nothing);
+        changed({ status: nothing });
       }
     } catch (e) {
-      if (manual) toast(t('error.summarize', { message: RM.errorText(e) }));
+      if (asked) toast(t('error.summarize', { message: RM.errorText(e) }));
       else toastError('error.summarize', e);
-      changed();
+      changed(asked ? { status: t('error.summarize', { message: RM.errorText(e) }) } : null);
     } finally {
-      busy = false;
+      release();
     }
+  }
+
+  function release() {
+    busy = false;
+    if (redoWaiting) { redoWaiting = false; summarize('redo'); }
+  }
+
+  async function regenerate(id) {
+    if (busy) {
+      toast(t('toast.busy'));
+      changed({ status: t('toast.busy'), regenerated: id });
+      return;
+    }
+    busy = true;
+    var text;
+    try {
+      await RM.regenerateMemory(id);
+      text = t('toast.regenerated');
+    } catch (e) {
+      text = t('error.regenerate', { message: RM.errorText(e) });
+    }
+    toast(text);
+    changed({ status: text, regenerated: id });
+    release();
   }
 
   function schedule(ms) {
@@ -59,7 +91,7 @@
     timer = setTimeout(function () {
       if (!RM.settings().autoSummarize) return;
       if (generating || busy) { schedule(5000); return; }
-      summarize(false);
+      summarize('auto');
     }, ms);
   }
 
@@ -95,12 +127,14 @@
   tavo.plugin.on('chat:opened', function () { schedule(2500); });
 
   // ----- menu actions -----
-  tavo.plugin.onInputAction('summarize-now', function () { summarize(true); });
+  tavo.plugin.onInputAction('summarize-now', function () { summarize('manual'); });
   tavo.plugin.onInputAction('open-memories', function () { tavo.plugin.emit('rm-toggle', { open: true }); });
   tavo.plugin.onSidebarAction('memories', function () { tavo.plugin.emit('rm-toggle', { open: true }); });
 
-  // The panel asks the entry to summarize, so only one summary job runs at a time.
-  tavo.plugin.on('rm-summarize-now', function () { summarize(true); });
+  // The page asks the entry to do this, so only one summary job runs at a time.
+  tavo.plugin.on('rm-summarize-now', function () { summarize('manual'); });
+  tavo.plugin.on('rm-redo', function () { summarize('redo'); });
+  tavo.plugin.on('rm-regenerate', function (data) { regenerate(data.id); });
 
   schedule(2500);
 })();
