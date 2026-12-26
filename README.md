@@ -13,9 +13,8 @@ A [Tavo](https://docs.tavoai.dev/en/) plugin that gives long roleplays long-term
 
 1. Download the `.tpg` file from the [latest release](https://github.com/Aegis-plus/tavo-rolling-memory/releases/latest).
 2. In Tavo: **More → Plugins → Install** (top right) → **Import plugin from file** → choose the file → confirm → enable it.
-3. Turn on **Advanced Rendering** in the chat you want to use it in. Plugins only run there.
-4. Open the plugin's settings and fill in **Embedding API URL**, **API key** and **Embedding model**.
-5. In a chat, open **+ → Memories → Tools → Test embedding** to check that the API works.
+3. Open the plugin's settings and fill in **Embedding API URL**, **API key** and **Embedding model**.
+4. In a chat, open **+ → Memories → Tools → Test embedding** to check that the API works.
 
 ## How it works (defaults)
 
