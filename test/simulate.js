@@ -25,6 +25,7 @@ function makeTavo({ vectorAcceptsCustomSpace, config = {} }) {
   const vars = { chat: {}, global: {} };
   const files = {};
   const toasts = [];
+  const env = { chatId: 1 };
   const collections = {};
   let nextId = 1;
   const messages = [];
@@ -75,7 +76,8 @@ function makeTavo({ vectorAcceptsCustomSpace, config = {} }) {
         return {
           async upsert(space, entries) {
             if (!vectorAcceptsCustomSpace && space.startsWith('rm_')) { const e = new Error('unknown embedding space'); e.code = 'invalid_arguments'; throw e; }
-            if (c.space && c.entries.size && c.space !== space) { const e = new Error('mismatch'); e.code = 'embedding_space_mismatch'; throw e; }
+            // Like Tavo, an emptied collection stays bound to its embedding model.
+            if (c.space && c.space !== space) { const e = new Error('mismatch'); e.code = 'embedding_space_mismatch'; throw e; }
             c.space = space;
             entries.forEach((e) => c.entries.set(e.id, clone(e)));
             return { ids: entries.map((e) => e.id) };
@@ -88,11 +90,12 @@ function makeTavo({ vectorAcceptsCustomSpace, config = {} }) {
           async get(id) { const e = c.entries.get(id); return e ? { id: e.id, text: e.text, data: clone(e.data) } : null; },
           async list() { return { items: [...c.entries.values()].map((e) => ({ id: e.id, text: e.text, data: clone(e.data) })), nextCursor: null }; },
           async remove(ids) { ids.forEach((i) => c.entries.delete(i)); return { deleted: ids.length }; },
-          async info() { return c.entries.size ? { collection: name, embeddingSpaceId: c.space, dimensions: 64, count: c.entries.size } : null; },
+          async info() { return c.space ? { collection: name, embeddingSpaceId: c.space, dimensions: 64, count: c.entries.size } : null; },
           async drop() { c.entries.clear(); c.space = null; return { deleted: 1 }; }
         };
       }
     },
+    chat: { async current() { return { id: env.chatId }; } },
     text: {
       async isAvailable() { return true; },
       async generate(prompt) {
@@ -129,14 +132,14 @@ function makeTavo({ vectorAcceptsCustomSpace, config = {} }) {
     return m;
   }
 
-  return { tavo, fetch, handlers, vars, files, toasts, messages, addMessage, log, hooks, collections };
+  return Object.assign(env, { tavo, fetch, handlers, vars, files, toasts, messages, addMessage, log, hooks, collections });
 }
 
 function start(opts) {
   const env = makeTavo(opts);
-  // Fast timers: run scheduled callbacks almost immediately.
   const ctx = { tavo: env.tavo, fetch: env.fetch, console: { log() {}, warn() {} }, AbortController, Promise, Date, JSON, Math,
-    setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 5)), clearTimeout };
+    // Fast timers, in the same order as the real ones.
+    setTimeout: (fn, ms) => setTimeout(fn, ms / 60), clearTimeout };
   vm.createContext(ctx);
   vm.runInContext(entryJs, ctx);
   return { env, ctx };
@@ -176,7 +179,7 @@ async function badSummaries(vectorAcceptsCustomSpace) {
     for (let i = 0; i < 400; i++) { if (await ok()) return; await new Promise((r) => setTimeout(r, 5)); }
     assert.fail(label + ': timed out waiting for: ' + what);
   };
-  const idle = () => new Promise((r) => setTimeout(r, 80));
+  const idle = () => new Promise((r) => setTimeout(r, 160));
   const excerpt = (n) => env.log.generatePrompts[n].split('Conversation excerpt:\n')[1];
   const events = [];
   env.tavo.plugin.on('rm-changed', (d) => events.push(d));
@@ -274,6 +277,235 @@ async function badSummaries(vectorAcceptsCustomSpace) {
   console.log('PASS ' + label);
 }
 
+// Cases found in the 1.3.0 bug audit.
+async function audit() {
+  const until = async (what, ok) => {
+    for (let i = 0; i < 400; i++) { if (await ok()) return; await new Promise((r) => setTimeout(r, 5)); }
+    assert.fail('timed out waiting for: ' + what);
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // A chat of n messages in which the due summaries were made.
+  async function chat(n, config = {}, vec = true) {
+    const x = start({ vectorAcceptsCustomSpace: vec, config });
+    x.RM = x.ctx.RM;
+    x.state = () => x.env.vars.chat.rolling_memory_state;
+    x.say = (k, text = 'text') => { for (let i = 0; i < k; i++) { const m = x.env.addMessage(x.env.messages.length % 2 ? 'assistant' : 'user', ''); m.content = `Msg ${m.id}: ${text}`; } };
+    x.go = async () => { x.env.tavo.plugin.emit('message:added', {}); await wait(180); };
+    x.recall = async (text) => { const got = []; for (const h of x.env.handlers['generation:prepare']) await h({ text, addContext: (c) => got.push(c.text) }); x.env.tavo.plugin.emit('generation:success', {}); return got.join('\n'); };
+    x.ranges = async () => (await x.RM.listMemories()).map((m) => (m.undone ? 'undone ' : '') + (m.data.fromId ? m.data.fromId + '-' + m.data.toId : 'manual'));
+    x.hidden = () => x.env.messages.filter((m) => m.hidden).map((m) => m.id);
+    x.say(n);
+    await x.go();
+    return x;
+  }
+  const slowEmbedding = (x, match) => {
+    const real = x.ctx.fetch, gate = {};
+    x.ctx.fetch = async (u, o) => { if (match(JSON.parse(o.body))) await new Promise((r) => { gate.open = r; }); return real(u, o); };
+    return gate;
+  };
+  const cases = {
+    async 'one deleted message does not hide another from the summaries'() {
+      const x = await chat(50);
+      x.env.messages.splice(39, 1);
+      x.say(25); await x.go();
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', '21-40', '41-60']);
+    },
+    async 'rewound story'() {
+      const x = await chat(50);
+      assert.ok((await x.recall('Msg 21')).includes('Msg 21:'));
+      x.env.messages.splice(25); // back to message 25, inside the second memory
+      assert.ok(!(await x.recall('Msg 21')).includes('Msg 21:'), 'its memory is not used, even without an event');
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', 'undone 21-40']);
+      assert.deepStrictEqual(x.hidden(), Array.from({ length: 20 }, (_, i) => i + 1), '21-25 are shown again');
+      x.say(60); await x.go(); await x.go();
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', 'undone 21-40', '21-65', '66-85'], 'new messages are summarized');
+      assert.strictEqual((await x.RM.status()).missing, 0);
+      assert.ok(!x.env.log.generatePrompts.slice(2).some((p) => p.includes('Msg 21: text. ')));
+      const undone = (await x.RM.listMemories()).find((m) => m.undone);
+      assert.strictEqual(await x.RM.deleteMemory(undone.id, true), false);
+      assert.strictEqual(x.state().undone.length, 0);
+    },
+    async 'restarted story'() {
+      const x = await chat(50);
+      x.env.messages.splice(0);
+      x.env.tavo.plugin.emit('message:deleted', {}); await wait(40);
+      x.say(30); await x.go();
+      assert.deepStrictEqual(plain(await x.ranges()), ['undone 1-20', 'undone 21-40', '51-70']);
+    },
+    async 'cleaning up old messages keeps their memories'() {
+      const x = await chat(50);
+      x.env.messages.splice(0, 40);
+      await x.go();
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', '21-40']);
+      assert.ok((await x.recall('Msg 1')).includes('Msg 1:'));
+      x.say(20); await x.go();
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', '21-40', '41-60']);
+    },
+    async 'state saved by 1.3.0'() {
+      const x = await chat(50);
+      const s = x.state();
+      ['undone', 'tailId', 'chatId', 'copiedSeq', 'reembed'].forEach((k) => delete s[k]);
+      x.say(20); await x.go();
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', '21-40', '41-60']);
+      assert.strictEqual(x.state().copiedSeq, 0);
+    },
+    async 'copied chat'() {
+      for (const old of [false, true]) {
+        const x = await chat(50);
+        x.env.chatId = 2;
+        x.env.messages.forEach((m) => { m.id += 1000; });
+        if (old) { delete x.state().chatId; delete x.state().tailId; }
+        await x.go();
+        assert.strictEqual((await x.RM.status()).missing, 0);
+        for (let i = 0; i < 20; i++) x.env.addMessage('user', 'more').id = 1051 + i;
+        await x.go();
+        assert.deepStrictEqual(plain(await x.ranges()), ['1-20', '21-40', '1041-1060']);
+        await x.RM.clearAll(true);
+        assert.deepStrictEqual(x.hidden(), []);
+      }
+    },
+    async 'another chat is opened during a summary'() {
+      const x = start({ vectorAcceptsCustomSpace: true, config: {} });
+      for (let i = 1; i <= 30; i++) x.env.addMessage('user', 'Msg ' + i);
+      let finish; x.env.hooks.generate = () => new Promise((r) => { finish = r; });
+      x.env.tavo.plugin.emit('message:added', {});
+      await until('the model', () => finish);
+      x.env.chatId = 2; x.env.vars.chat = {}; x.env.messages.length = 0; delete x.env.collections.rolling_memory;
+      for (let i = 1; i <= 5; i++) x.env.addMessage('user', 'other');
+      finish('SUMMARY OF CHAT 1'); await wait(80);
+      assert.strictEqual((await x.ctx.RM.listMemories()).length, 0);
+      assert.ok(!x.env.toasts.some((m) => /couldn't/.test(m)));
+    },
+    async 'adding a memory while a summary is saved'() {
+      const x = start({ vectorAcceptsCustomSpace: true, config: {} });
+      for (let i = 1; i <= 30; i++) x.env.addMessage('user', 'Msg ' + i);
+      const gate = slowEmbedding(x, (b) => b.input[0] === 'My note');
+      const adding = x.ctx.RM.addMemory('My note');
+      await until('the request', () => gate.open);
+      x.env.tavo.plugin.emit('message:added', {}); await wait(180);
+      gate.open(); await adding; await wait(20);
+      assert.strictEqual(x.env.vars.chat.rolling_memory_state.cursorId, 20);
+      assert.deepStrictEqual(plain((await x.ctx.RM.listMemories()).map((m) => m.data.seq)), [1, 2]);
+    },
+    async 'deleting a memory while messages are being hidden'() {
+      const x = await chat(50);
+      x.say(20);
+      const first = (await x.RM.listMemories())[0], update = x.env.tavo.message.update;
+      let deleting;
+      x.env.tavo.message.update = async (m) => { if (m.hidden && !deleting) deleting = x.RM.deleteMemory(first.id, true); return update(m); };
+      await x.go(); await deleting;
+      assert.strictEqual(x.state().redo.length, 1);
+      x.env.tavo.plugin.emit('rm-redo', {}); await wait(80);
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', '21-40', '41-60']);
+      assert.strictEqual(x.hidden().length, 56);
+    },
+    async 're-embed at the same time as a summary'() {
+      const x = await chat(50);
+      const gate = slowEmbedding(x, (b) => b.input.length === 2);
+      const run = x.RM.reembedAll();
+      await until('the request', () => gate.open);
+      x.say(20); await x.go();
+      gate.open(); await run; await wait(80);
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', '21-40', '41-60']);
+    },
+    async 're-embed fails halfway'() {
+      const x = await chat(50);
+      const vector = x.env.tavo.vector.collection, save = x.env.tavo.file.save;
+      const broken = async () => { throw Object.assign(new Error('disk full'), { code: 'internal_error' }); };
+      x.env.tavo.vector.collection = (n) => ({ ...vector(n), upsert: broken });
+      x.env.tavo.file.save = (n, ...rest) => (n.includes('store') ? broken() : save(n, ...rest));
+      await assert.rejects(x.RM.reembedAll(), /safe in a backup/);
+      assert.strictEqual((await x.RM.status()).reembedStopped, true);
+      x.env.tavo.vector.collection = vector; x.env.tavo.file.save = save;
+      await x.RM.addMemory('Added in between');
+      assert.strictEqual(await x.RM.reembedAll(), 3);
+      assert.deepStrictEqual(plain(await x.ranges()), ['1-20', '21-40', 'manual']);
+      assert.strictEqual((await x.RM.status()).reembedStopped, false);
+    },
+    async 'new embedding model after deleting every memory'() {
+      const config = {}, x = await chat(30, config);
+      for (const m of await x.RM.listMemories()) await x.RM.deleteMemory(m.id, false);
+      config.embeddingModel = 'other-model';
+      await x.RM.addMemory('Fine');
+      await assert.rejects((config.embeddingModel = 'third-model', x.RM.addMemory('Refused')), /different embedding model/);
+      await x.RM.reembedAll();
+      await x.RM.addMemory('Fine again');
+    },
+    async 'embedding API that never answers'() {
+      const x = await chat(30);
+      x.ctx.fetch = (u, o) => new Promise((_, reject) => o.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+      assert.ok((await x.recall('hello')).includes('Msg 1:'), 'the newest memory is still added');
+    },
+    async 'one passing storage error'() {
+      const x = start({ vectorAcceptsCustomSpace: true, config: {} });
+      const vector = x.env.tavo.vector.collection; let failed = false;
+      x.env.tavo.vector.collection = (n) => { const c = vector(n); return { ...c, upsert: async (...a) => { if (!failed) { failed = true; throw new Error('busy'); } return c.upsert(...a); } }; };
+      await x.ctx.RM.addMemory('Hi');
+      assert.strictEqual(x.env.vars.chat.rolling_memory_state.backend, 'vector');
+    },
+    async 'summary API'() {
+      const config = { summarySource: 'api', summaryModel: 'm', apiKey: 'EMBEDDING-KEY', summaryApiUrl: 'http://192.168.1.10:11434/v1' };
+      const x = start({ vectorAcceptsCustomSpace: true, config }), real = x.ctx.fetch, sent = [];
+      let answer = { finish_reason: 'length', message: { content: 'They went to the' } };
+      x.ctx.fetch = async (u, o) => {
+        if (!u.endsWith('/chat/completions')) return real(u, o);
+        const b = JSON.parse(o.body); sent.push({ auth: o.headers.Authorization, b });
+        const no = (status, text) => ({ ok: false, status, text: async () => text });
+        if (!answer) return no(401, 'no key');
+        if ('max_tokens' in b) return no(400, 'Use max_completion_tokens');
+        if ('temperature' in b) return no(400, "'temperature' does not support 0.3");
+        return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [answer] }) };
+      };
+      for (let i = 1; i <= 30; i++) x.env.addMessage('user', 'Msg ' + i);
+      x.env.tavo.plugin.emit('message:added', {}); await wait(180);
+      let [m] = await x.ctx.RM.listMemories();
+      assert.strictEqual(sent.length, 3, 'both refused parameters are handled');
+      assert.ok(sent.every((s) => s.auth === undefined), 'the embedding key stays with its own server');
+      assert.strictEqual(m.data.cut, true, 'marked as cut off');
+      assert.ok(x.env.toasts.some((s) => /cut off/.test(s)));
+      answer = { finish_reason: 'stop', message: { content: 'They went to the inn.' } };
+      await x.ctx.RM.regenerateMemory(m.id);
+      [m] = await x.ctx.RM.listMemories();
+      assert.strictEqual(m.data.cut, undefined);
+      answer = null;
+      await assert.rejects(x.ctx.RM.regenerateMemory(m.id), /only reused for the same server/);
+    },
+    async 'message text'() {
+      const x = await chat(0);
+      const long = 'a '.repeat(5000) + 'THE KILLER IS DORAN';
+      x.say(30);
+      x.env.messages[1].content = long;
+      x.env.messages[2].content = 'HP <3 and 1 < 2 > 0 <b>bold</b> <div style="a>b" class=x hidden>box</div><br/> <!-- no --> ![i](data:abc) >.<';
+      x.env.messages[3].content = '<'.repeat(20000) + 'a '.repeat(20000);
+      const started = Date.now();
+      await x.go(); await until('a summary', () => x.env.log.generatePrompts.length);
+      const p = x.env.log.generatePrompts[0];
+      assert.ok(p.includes('THE KILLER IS DORAN'));
+      assert.ok(p.includes('HP <3 and 1 < 2 > 0 bold box   >.<'), p.split('\n').find((l) => l.includes('HP')));
+      assert.ok(Date.now() - started < 1500, 'no slow regular expression');
+    },
+    async 'cut off or not'() {
+      const x = await chat(30);
+      const [m] = await x.RM.listMemories();
+      for (const [text, cut] of [['She left. Then he took the', true], ['She left. He stayed.', false], ['Facts.\n- Sword: silver', false], ['She said "go."', false], ['\u0e40\u0e18\u0e2d\u0e08\u0e32\u0e01\u0e44\u0e1b', false]]) {
+        x.env.hooks.generate = () => text;
+        assert.strictEqual((await x.RM.regenerateMemory(m.id)).cut, cut, text);
+      }
+    },
+    async 'page asks the entry script'() {
+      const x = await chat(30);
+      const replies = []; x.env.tavo.plugin.on('rm-done', (r) => replies.push(plain(r)));
+      x.env.tavo.plugin.emit('rm-do', { id: 'q', name: 'deleteMemory', args: ['nope', true] });
+      await until('the reply', () => replies.length === 2);
+      assert.deepStrictEqual(replies, [{ id: 'q', started: true }, { id: 'q', result: false }]);
+    }
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, fn]) => {
+    try { await fn(); } catch (e) { e.message = name + ': ' + e.message; throw e; }
+  }));
+  console.log('PASS audit (' + Object.keys(cases).length + ' cases)');
+}
+
 async function normalUse(vectorAcceptsCustomSpace) {
     const label = vectorAcceptsCustomSpace ? 'vector backend' : 'file fallback';
     const { env, state, hidden, fire, settle, ctx } = await run(label, { vectorAcceptsCustomSpace });
@@ -324,13 +556,13 @@ async function normalUse(vectorAcceptsCustomSpace) {
   }
 
 async function summaryApi() {
-    const config = { summarySource: 'api', summaryApiUrl: 'https://example.test/v1/', summaryModel: 'small-model', apiKey: 'emb-key' };
+    const config = { summarySource: 'api', apiUrl: 'https://example.test/v1', summaryApiUrl: 'https://example.test/v1/', summaryModel: 'small-model', apiKey: 'emb-key' };
     const { env, state, ctx } = await run('summary api', { vectorAcceptsCustomSpace: true, config });
     assert.strictEqual(state.seq, 2, 'api: two summaries');
     assert.strictEqual(env.log.generatePrompts.length, 0, 'api: chat model not used');
     const calls = env.log.chatCalls;
     assert.strictEqual(calls[0].url, 'https://example.test/v1/chat/completions');
-    assert.strictEqual(calls[0].auth, 'Bearer emb-key', 'api: reuses embedding key when summary key is empty');
+    assert.strictEqual(calls[0].auth, 'Bearer emb-key', 'api: reuses the embedding key on the same server');
     assert.strictEqual(calls[0].body.model, 'small-model');
     assert.ok('max_completion_tokens' in calls[1].body, 'api: retried with max_completion_tokens');
     const mems = await ctx.RM.listMemories();
@@ -339,4 +571,4 @@ async function summaryApi() {
 }
 
 // Each case has its own fake Tavo, so they can run side by side.
-Promise.all([normalUse(true), normalUse(false), summaryApi(), badSummaries(true), badSummaries(false)]).catch((e) => { console.error('FAIL', e); process.exit(1); });
+Promise.all([normalUse(true), normalUse(false), summaryApi(), badSummaries(true), badSummaries(false), audit()]).catch((e) => { console.error('FAIL', e); process.exit(1); });

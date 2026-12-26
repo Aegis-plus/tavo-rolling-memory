@@ -42,19 +42,23 @@ Example: at message 30, messages 1–20 are summarized and 1–16 are hidden. At
 - **Delete** asks what to do with its messages: summarize them again, or let the AI forget that part.
 - If memories were deleted before version 1.3.0, **Tools → Summarize missing messages** makes new ones. The button only shows up when something is missing.
 
-If summaries keep getting cut off, raise **Maximum summary length** first. Reasoning models also use these tokens for thinking.
+Memories marked **Looks cut off** probably stopped in the middle. Raise **Maximum summary length** before you regenerate them. Reasoning models also use these tokens for thinking.
+
+## Retelling part of the story
+
+If you delete the newest messages and continue differently, memories that include deleted messages are marked **Not used** and the AI no longer gets them. New messages are summarized as usual. Deleting only old messages, for example to clean up, keeps their memories in use.
 
 ## Summary model
 
 In the settings, **Summary model** can be:
 - **Chat model** (default): uses the model the chat is connected to. You can pick a different *preset* for summaries in **Memories → Tools → Summary preset**.
-- **Plugin API**: uses its own model through any OpenAI-compatible API. Set **Summary API URL**, **Summary API key** (leave empty to reuse the embedding key) and **Summary model name**. Use **Memories → Tools → Test summary model** to check it.
+- **Plugin API**: uses its own model through any OpenAI-compatible API. Set **Summary API URL**, **Summary API key** (leave empty to reuse the embedding key, if both use the same server) and **Summary model name**. Use **Memories → Tools → Test summary model** to check it.
 
 | Provider | Summary API URL | Example model |
 |---|---|---|
 | OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
-| OpenRouter | `https://openrouter.ai/api/v1` | `google/gemini-2.0-flash-001` |
-| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `google/gemini-3.5-flash-lite` |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-flash` |
 | Ollama (local) | `http://<your-pc-ip>:11434/v1` | `llama3.1` |
 
 ## Embedding API examples (OpenAI-compatible)
@@ -62,7 +66,7 @@ In the settings, **Summary model** can be:
 | Provider | API URL | Model |
 |---|---|---|
 | OpenAI | `https://api.openai.com/v1` | `text-embedding-3-small` |
-| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `text-embedding-004` |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-embedding-001` |
 | Ollama (local) | `http://<your-pc-ip>:11434/v1` | `nomic-embed-text` |
 
 If calling an outside API doesn't work in your Tavo version, set **Embedding source** to **Tavo embedding connection** and add an embedding API in Tavo under *Model providers → Advanced services*.

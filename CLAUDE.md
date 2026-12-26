@@ -38,7 +38,13 @@ The user's settings are X `interval` (20), Y `keepRecent` (10) and Z `keepVisibl
 - Memories: Tavo vector collection `rolling_memory`. If Tavo refuses our vectors, the JSON file `rolling-memory-store.json` with cosine similarity in JS. The backend is chosen on the first write in a chat and kept in state.
 - State: chat variable `rolling_memory_state`. Preferences such as the summary preset: global variable `rolling_memory_prefs`.
 
-**Events between entry and page:** `rm-toggle`, `rm-changed`, `rm-summarize-now`, `rm-redo`, `rm-regenerate`.
+**Events between entry and page:** `rm-toggle`, `rm-changed`, `rm-summarize-now`, `rm-redo`, `rm-regenerate`, `rm-do`, `rm-done`.
+
+**Who may change data:** only the entry script. The page calls `RM.ask('name', ...)`, which sends `rm-do` and waits for `rm-done`. Functions in `SERVED` run one at a time through `locked()`.
+
+**Rewound stories:** `tailId` is the newest message we know. If it is gone, the user deleted the end of the chat: memories that include deleted messages go into `state.undone` and are no longer recalled, and `cursorId` moves back. Deleting only old messages keeps memories in use.
+
+**Copied chats:** `state.chatId` shows that our state came from another chat. `adoptCopy` then finds our place again by position.
 
 **Summarizing again:** `cursorId` only says how far summarizing got. When a memory is deleted to be summarized again, its messages are shown and its range goes into `state.redo`, which `runSummaries` handles after new batches. The new memory keeps the old `seq`, so story order stays right. "Delete only" leaves a gap on purpose. `missingRanges` finds gaps, and Tools offers to fill them.
 
@@ -47,7 +53,8 @@ The user's settings are X `interval` (20), Y `keepRecent` (10) and Z `keepVisibl
 - Existing users have data. Don't rename the plugin id, setting keys, collection, variables or file names without a migration.
 - Only `entry-main.js` starts summaries. The page asks through events, so two jobs never overlap.
 - Save the memory and the cursor before hiding messages. If something fails, nothing may be hidden without a memory.
-- After a slow AI call, reload state and messages before writing. The page may have changed them.
+- Save the result of slow work through `commit()`. It checks that the same chat is open and gives you fresh state and messages. Never save a state that was loaded before an API call.
+- `locked()` can't be nested. Don't call one `SERVED` function from another.
 - Find a memory's messages with `rangeOf`, not by position: positions shift when messages are deleted.
 - Messages the user hid are left out of summaries. Only ids in `hiddenIds` may be shown again.
 - `tavo.message.update` needs `content`, and un-hides the message if `hidden` is left out. Use `setHidden`.
@@ -58,6 +65,7 @@ The user's settings are X `interval` (20), Y `keepRecent` (10) and Z `keepVisibl
 - Settings types are limited to `switch`, `select`, `slider`, `text`, `textarea`. Tavo Hub refused `header`, and the build blocks the rest.
 - The first line of the description must fit in 120 characters, because the plugin list cuts it there.
 - On the page, use the largest inset per side, never the sum. Keep unsaved text in state, because redraws replace the fields.
+- Never send an API key to a server it wasn't entered for.
 - Tests must not call real services. Stub `fetch`.
 - This repository is public. No API keys or personal details in code, tests or screenshots.
 
@@ -71,7 +79,7 @@ The user's settings are X `interval` (20), Y `keepRecent` (10) and Z `keepVisibl
 
 ## Not confirmed in the real app
 
-The tests use a fake Tavo. These still need a check on a device: whether Tavo's vector storage accepts vectors from an outside embedding API, where the cover image is shown, and dark mode detection on custom themes.
+The tests use a fake Tavo. These still need a check on a device: whether Tavo's vector storage accepts vectors from an outside embedding API, whether copying a chat also copies plugin data, whether `message:deleted` fires for bulk deletes, where the cover image is shown, and dark mode detection on custom themes.
 
 ## Tavo docs
 

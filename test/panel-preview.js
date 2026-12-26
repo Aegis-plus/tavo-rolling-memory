@@ -11,8 +11,9 @@ const mems = [
  {id:'a', text:'Aria and the user explored the dark cave beneath Westhollow and found a silver sword guarded by a sleeping wyrm. Aria promised to keep the sword secret from the guild.', data:{seq:1,kind:'auto',fromId:1,toId:20,fromPos:0,toPos:19,count:20,createdAt:'2026-12-20T10:00:00Z'}},
  {id:'b', text:'They reached the village of Emberfall. The innkeeper Doran warned them about a red dragon. Aria admitted she is afraid of fire.', data:{seq:2,kind:'auto',fromId:21,toId:40,fromPos:20,toPos:39,count:20,createdAt:'2026-12-21T09:00:00Z'}},
  {id:'c', text:'Aria is afraid of spiders.', data:{seq:3,kind:'manual',createdAt:'2026-12-21T09:30:00Z'}}];
-mems.push({id:'d', text:'They left the village and', data:{seq:4,kind:'auto',fromId:41,toId:50,fromPos:40,toPos:49,count:10,createdAt:'2026-12-22T09:00:00Z',editedAt:'2026-12-22T10:00:00Z'}});
-vars.chat.rolling_memory_state = {seq:4, backend:'vector', cursorId:50, cursorPos:49, hiddenIds:[], latestId:'d'};
+mems.push({id:'d', text:'They left the village and', data:{seq:4,kind:'auto',fromId:41,toId:50,fromPos:40,toPos:49,count:10,createdAt:'2026-12-22T09:00:00Z',editedAt:'2026-12-22T10:00:00Z',cut:true}});
+mems.push({id:'e', text:'They sailed away.', data:{seq:5,kind:'auto',fromId:70,toId:80,fromPos:50,toPos:60,count:11,createdAt:'2026-12-22T11:00:00Z'}});
+vars.chat.rolling_memory_state = {seq:5, undone:['e'], backend:'vector', cursorId:50, cursorPos:49, hiddenIds:[], latestId:'d'};
 window.fetch = async () => { throw new Error('offline'); }; // never touch the network
 window.tavo = {
  plugin:{ on:(t,h)=>{(H[t]=H[t]||[]).push(h)}, emit:(t,d)=>(H[t]||[]).forEach(h=>h(d)), config:{get:()=>null},
@@ -39,6 +40,7 @@ const assert = require('assert');
     p.on('pageerror', e => errors.push(e.message)); p.on('console', m => m.type() === 'error' && errors.push(m.text()));
     await p.setContent(page(fg, bg));
     assert.ok(await p.isHidden('#rm-root'), 'closed at start');
+    await p.evaluate(() => RM.serve()); // the entry script's part
     const open = async () => { await p.evaluate(() => tavo.plugin.emit('rm-toggle', { open: true })); await p.waitForTimeout(350); };
     await open();
     const box = await p.locator('#rm-root').boundingBox();
@@ -68,6 +70,9 @@ const assert = require('assert');
     assert.strictEqual(await p.innerText('#rm-status'), 'Done.');
     assert.strictEqual(await p.getByText('Regenerating…').count(), 0);
     assert.strictEqual(await item('spiders').getByText('Regenerate').count(), 0, 'not for memories added by hand');
+    assert.ok(await item('They left the village').getByText('Looks cut off').isVisible());
+    assert.ok(await item('sailed away').getByText('Not used').isVisible());
+    assert.strictEqual(await item('sailed away').getByText('Regenerate').count(), 0);
     // Delete only leaves a gap, which Tools offers to fill.
     await p.evaluate(() => { sent = []; pick = 'Delete only'; });
     await item('They left the village').getByText('Delete').click(); await p.waitForTimeout(100);
@@ -75,7 +80,7 @@ const assert = require('assert');
     await p.evaluate(() => { pick = 'summarize its messages again'; });
     await item('explored the dark cave').getByText('Delete').click(); await p.waitForTimeout(100);
     assert.deepStrictEqual(await p.evaluate(() => sent.map(x => x[0])), ['rm-redo']);
-    assert.strictEqual(await p.locator('.rm-item').count(), 2);
+    assert.strictEqual(await p.locator('.rm-item').count(), 3);
     await p.click('[data-tab="tools"]'); await p.waitForTimeout(300);
     assert.ok(await p.isVisible('text=Summarize missing messages'));
     await p.screenshot({ path: path.join(out, `page-${name}-tools.png`) });

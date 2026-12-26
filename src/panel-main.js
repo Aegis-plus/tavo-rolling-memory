@@ -100,7 +100,9 @@
       d.kind === 'manual' ? el('span', { text: t('panel.manual') }) : null,
       d.count ? el('span', { text: t('panel.coversMessages', { count: d.count, from: (d.fromPos || 0) + 1, to: (d.toPos || 0) + 1 }) }) : null,
       el('span', { text: formatDate(d.editedAt || d.regeneratedAt || d.createdAt) }),
-      d.editedAt ? el('span', { text: t('panel.edited') }) : d.regeneratedAt ? el('span', { text: t('panel.regenerated') }) : null
+      d.editedAt ? el('span', { text: t('panel.edited') }) : d.regeneratedAt ? el('span', { text: t('panel.regenerated') }) : null,
+      d.cut ? el('span', { class: 'rm-warn', text: t('panel.cut') }) : null,
+      m.undone ? el('span', { class: 'rm-warn', text: t('panel.undone') }) : d.fromId !== undefined && !m.hasMessages && !m.copied ? el('span', { text: t('panel.noMessages') }) : null
     ]);
 
     if (editing) {
@@ -113,7 +115,7 @@
           el('button', { class: 'rm-btn rm-primary', type: 'button', disabled: view.working, text: t('panel.save'), onclick: function () {
             var text = area.value;
             work(t('status.saving'), async function () {
-              await RM.editMemory(m.id, text);
+              await RM.ask('editMemory', m.id, text);
               view.editingId = null;
               await refresh();
               return t('status.saved');
@@ -135,7 +137,7 @@
         el('button', { class: 'rm-btn', type: 'button', disabled: view.working || view.regenerating === m.id, text: t('panel.edit'), onclick: function () {
           view.editingId = m.id; view.adding = false; view.draft = m.text; render();
         } }),
-        d.fromId !== undefined ? el('button', { class: 'rm-btn', type: 'button', disabled: view.working || view.regenerating, text: t(view.regenerating === m.id ? 'panel.regenerating' : 'panel.regenerate'), onclick: async function () {
+        m.hasMessages ? el('button', { class: 'rm-btn', type: 'button', disabled: view.working || view.regenerating, text: t(view.regenerating === m.id ? 'panel.regenerating' : 'panel.regenerate'), onclick: async function () {
           if (d.editedAt) {
             var replace = t('confirm.regenerateYes');
             if ((await confirmAsk(t('confirm.regenerate'), [replace, t('panel.cancel')])) !== replace) return;
@@ -145,22 +147,22 @@
           render();
           tavo.plugin.emit('rm-regenerate', { id: m.id });
         } }) : null,
-        d.fromId !== undefined ? el('button', { class: 'rm-btn', type: 'button', disabled: view.working, text: t('panel.unhide'), onclick: function () {
+        m.hasMessages ? el('button', { class: 'rm-btn', type: 'button', disabled: view.working, text: t('panel.unhide'), onclick: function () {
           work(t('status.working'), async function () {
-            var n = await RM.unhideForMemory(m.id);
+            var n = await RM.ask('unhideForMemory', m.id);
             await refresh();
             return t('status.unhidden', { count: n });
           });
         } }) : null,
         el('button', { class: 'rm-btn rm-danger', type: 'button', disabled: view.working || view.regenerating === m.id, text: t('panel.delete'), onclick: async function () {
-          var auto = d.fromId !== undefined;
+          var auto = m.hasMessages;
           var onlyDelete = auto ? t('confirm.deleteForget') : t('confirm.deleteOnly');
           var deleteAgain = t('confirm.deleteAgain');
           var options = auto ? [deleteAgain, onlyDelete, t('panel.cancel')] : [onlyDelete, t('panel.cancel')];
           var answer = await confirmAsk(t('confirm.delete'), options);
           if (answer !== onlyDelete && answer !== deleteAgain) return;
           work(t('status.working'), async function () {
-            var queued = await RM.deleteMemory(m.id, answer === deleteAgain);
+            var queued = await RM.ask('deleteMemory', m.id, answer === deleteAgain);
             await refresh();
             if (!queued) return t('status.deleted');
             tavo.plugin.emit('rm-redo', {});
@@ -183,7 +185,7 @@
           el('button', { class: 'rm-btn rm-primary', type: 'button', disabled: view.working, text: t('panel.save'), onclick: function () {
             var text = area.value;
             work(t('status.saving'), async function () {
-              await RM.addMemory(text);
+              await RM.ask('addMemory', text);
               view.adding = false;
               await refresh();
               return t('status.saved');
@@ -271,10 +273,11 @@
           el('span', { text: t('tools.embedding') }), el('span', { text: s.embeddingSource === 'tavo' ? t('tools.embeddingTavo') : s.embeddingModel }),
           el('span', { text: t('tools.summaryModel') }), el('span', { text: s.summarySource === 'api' ? (s.summaryModel || '—') : t('tools.summaryChat') })
         ]),
+        info.reembedStopped ? el('div', { class: 'rm-note rm-warn', text: t('tools.reembedStopped') }) : null,
         info.missing ? el('div', { class: 'rm-row' }, [
           el('button', { class: 'rm-btn rm-primary', type: 'button', disabled: view.working, text: t('tools.fixMissing'), onclick: function () {
             work(t('status.working'), async function () {
-              await RM.queueMissing();
+              await RM.ask('queueMissing');
               tavo.plugin.emit('rm-redo', {});
               return t('status.summarizeRequested');
             });
@@ -329,7 +332,7 @@
           var yes = t('confirm.yes');
           if ((await confirmAsk(t('confirm.reembed'), [yes, t('panel.cancel')])) !== yes) return;
           work(t('status.reembedding'), async function () {
-            var n = await RM.reembedAll();
+            var n = await RM.ask('reembedAll');
             await refresh();
             return t('status.reembedded', { count: n });
           });
@@ -343,7 +346,7 @@
           var answer = await confirmAsk(t('confirm.clear'), [clearShow, clearOnly, t('panel.cancel')]);
           if (answer !== clearShow && answer !== clearOnly) return;
           work(t('status.working'), async function () {
-            await RM.clearAll(answer === clearShow);
+            await RM.ask('clearAll', answer === clearShow);
             await refresh();
             return t('status.cleared');
           });
